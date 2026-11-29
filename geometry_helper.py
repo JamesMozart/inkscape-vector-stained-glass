@@ -5,9 +5,6 @@ import numpy as np
 def clip_polygon_halfplane(poly, a, b, c):
     """Clip a convex polygon against a*x + b*y + c <= 0 (Sutherland-Hodgman)."""
     poly = np.asarray(poly, dtype=float)
-    n = len(poly)
-    if n == 0:
-        return np.empty((0, 2), dtype=float)
 
     ab = np.array([a, b], dtype=float)
     dist = poly @ ab + c
@@ -51,9 +48,6 @@ def clip_polygon_halfplane_both(poly, a, b, c, eps=1e-9):
     other side.  Together they partition the input polygon.
     """
     poly = np.asarray(poly, dtype=float)
-    n = len(poly)
-    if n == 0:
-        return np.empty((0, 2), dtype=float), np.empty((0, 2), dtype=float)
 
     ab = np.array([a, b], dtype=float)
     dist = poly @ ab + c                     # (N,)
