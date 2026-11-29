@@ -15,24 +15,20 @@ def clip_polygon_halfplane(poly, a, b, c):
     elif not inside.any():
         return np.empty((0, 2), dtype=float)
 
-    def intersect(p1, p2):
+    def _intersect(p1, p2):
+        # d holds distances for the whole polygon; recompute per-edge is cheap
         d1 = p1 @ ab + c
         d2 = p2 @ ab + c
         denom = d1 - d2
-        if abs(denom) < 1e-12:
-            return p1
-        t = d1 / denom
-        return p1 + t * (p2 - p1)
+        safe = np.abs(denom) > 1e-12
+        t = np.where(safe, d1 / np.where(safe, denom, 1.0), 0.0)
+        return p1 + t[:, None] * (p2 - p1)
 
-    out = []
-    prev = poly[-1]
-    for cur, is_inside, is_intersect in zip(poly, inside, inside ^ np.roll(inside, 1)):
-        if is_intersect:
-            out.append(intersect(prev, cur))
-        if is_inside:
-            out.append(cur)
-        prev = cur
-    return np.asarray(out, dtype=float) if out else np.empty((0, 2), dtype=float)
+    inside_idx = np.nonzero(inside)[0]
+    intersect_idx = np.nonzero(inside ^ np.roll(inside, 1))[0]
+    idx = np.argsort(np.concatenate([intersect_idx, inside_idx]))
+    intersect_points = _intersect(poly[intersect_idx - 1], poly[intersect_idx])
+    return np.concatenate([intersect_points, poly[inside]])[idx]
 
 
 def clip_polygon_halfplane_both(poly, a, b, c, eps=1e-9):
@@ -60,27 +56,22 @@ def clip_polygon_halfplane_both(poly, a, b, c, eps=1e-9):
     if inside_hi.all():
         return np.empty((0, 2), dtype=float), poly
 
-    def _clip(mask):
+    def _clip(inside):
         """Sutherland-Hodgman using a precomputed inside mask."""
-        out = []
-        prev = poly[-1]
-        for cur, is_inside, is_intersect in zip(poly, mask, mask ^ np.roll(mask, 1)):
-            if is_intersect:
-                out.append(_intersect(prev, cur, dist))
-            if is_inside:
-                out.append(cur)
-            prev = cur
-        return np.asarray(out, dtype=float) if out else np.empty((0, 2), dtype=float)
+        inside_idx = np.nonzero(inside)[0]
+        intersect_idx = np.nonzero(inside ^ np.roll(inside, 1))[0]
+        idx = np.argsort(np.concatenate([intersect_idx, inside_idx]))
+        intersect_points = _intersect(poly[intersect_idx - 1], poly[intersect_idx])
+        return np.concatenate([intersect_points, poly[inside]])[idx]
 
-    def _intersect(p1, p2, d):
+    def _intersect(p1, p2):
         # d holds distances for the whole polygon; recompute per-edge is cheap
         d1 = p1 @ ab + c
         d2 = p2 @ ab + c
         denom = d1 - d2
-        if abs(denom) < 1e-12:
-            return p1
-        t = d1 / denom
-        return p1 + t * (p2 - p1)
+        safe = np.abs(denom) > 1e-12
+        t = np.where(safe, d1 / np.where(safe, denom, 1.0), 0.0)
+        return p1 + t[:, None] * (p2 - p1)
 
     left = _clip(inside_lo)
     right = _clip(inside_hi)
