@@ -1402,7 +1402,7 @@ def min_area_rect_axis_aligned_batch(polys):
     result = [None if bad[i] else out[i] for i in range(n_poly)]
     return result
 
-def min_area_enclosing_ellipse_12gon_batch(polys, n_seg=12, eccen_amount=0.18, rng=None):
+def min_area_enclosing_ellipse_12gon_batch(polys, n_seg=12, eccen_amount=0.5, rng=None):
     """Batch-compute the minimum-area enclosing ellipse of each polygon,
     returning an n_seg-gon approximation with a slight off-center bulge.
 
@@ -1453,23 +1453,18 @@ def min_area_enclosing_ellipse_12gon_batch(polys, n_seg=12, eccen_amount=0.18, r
     np.minimum.at(vmin, poly_id, V)
     np.maximum.at(vmax, poly_id, V)
 
-    half_u = (umax - umin) * 0.5
-    half_v = (vmax - vmin) * 0.5
+    half_u = np.maximum(np.abs(umax), np.abs(umin))
+    half_v = np.maximum(np.abs(vmax), np.abs(vmin))
     valid = (half_u > 1e-9) & (half_v > 1e-9)
     areas = np.where(valid, half_u * half_v, np.inf)
-    k_best = np.argmin(areas, axis=1)
+    k_best = np.argmax(areas, axis=1)
 
     idx = np.arange(n_poly)
     a = half_u[idx, k_best]
     b = half_v[idx, k_best]
     c_rot = cos_th[k_best]
     s_rot = sin_th[k_best]
-
-    cu = (umax[idx, k_best] + umin[idx, k_best]) * 0.5
-    cv = (vmax[idx, k_best] + vmin[idx, k_best]) * 0.5
-    ec_x = centers[:, 0] + cu * c_rot - cv * s_rot
-    ec_y = centers[:, 1] + cu * s_rot + cv * c_rot
-    ec = np.column_stack([ec_x, ec_y])
+    ec = centers
 
     # ---- Slight off-center, asymmetric bulge ----
     # Per-polygon random (but fixed for the whole set) distortion parameters:
@@ -1491,8 +1486,8 @@ def min_area_enclosing_ellipse_12gon_batch(polys, n_seg=12, eccen_amount=0.18, r
     t_row = t[None, :]                                     # (1, M)
 
     # Radial factor (n_poly, M)
-    radial = 1.0 + np.abs(amp2) * (0.5 + 0.5 * np.cos(2.0 * t_row + phase)) \
-              + np.abs(tilt) * (0.5 + 0.5 * np.cos(1.0 * t_row - tilt_dir))
+    radial = 1.0 + np.abs(amp2) * (1.0 + 0.5 * np.cos(2.0 * t_row + phase)) \
+              + np.abs(tilt) * (1.0 + 0.5 * np.cos(1.0 * t_row - tilt_dir))
 
     # Ellipse point in local frame, then scaled by radial factor
     ex = a[:, None] * cos_t[None, :] * radial
@@ -1543,7 +1538,8 @@ def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
         order = np.argsort(-(side_x * side_y))
         polygons = polygons[order]
     elif output_shape == "ellipse":
-        polygons = min_area_enclosing_ellipse_12gon_batch(polygons, rng=rng)
+        n_seg = 24 if n_seeds <= 500 else 12
+        polygons = min_area_enclosing_ellipse_12gon_batch(polygons, n_seg, rng=rng)
 
     
     if warp_polygons:
