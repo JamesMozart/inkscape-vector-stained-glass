@@ -18,6 +18,8 @@
         <option value="splinters">Splinters</option>
         <option value="crystals">Crystals</option>
         <option value="poster_wall">Poster wall</option>
+        <option value="pebbles">Pebbles</option>
+        <option value="pebbles_in_river">Pebbles in river</option>
     </param>
     <param name="n_colors" type="int" min="4" max="32" gui-text="Palette colors">12</param>
     <param name="n_seeds" type="int" min="4" max="5000" gui-text="Number of seeds">600</param>
