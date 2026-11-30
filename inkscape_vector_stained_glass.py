@@ -1398,115 +1398,142 @@ def min_area_rect_axis_aligned_batch(polys):
     out = np.stack([out_x, out_y], axis=2)                     # (n_poly, M, 2)
 
     # 未找到合法椭圆的条目返回 None（面积 inf 表示退化多边形）
-    bad = ~np.isfinite(areas[idx, k_best])
-    result = [None if bad[i] else out[i] for i in range(n_poly)]
-    return result
+    return out[np.isfinite(areas[idx, k_best])]
 
-def min_area_enclosing_ellipse_12gon_batch(polys, n_seg=12, eccen_amount=0.5, rng=None):
-    """Batch-compute the minimum-area enclosing ellipse of each polygon,
-    returning an n_seg-gon approximation with a slight off-center bulge.
 
-    eccen_amount : 0.0 = perfect ellipse; ~0.15-0.3 gives a gentle
-                   asymmetric bulge (off-center, "pebble" look).
-    rng          : np.random.Generator (optional; for reproducible jitter)
+def min_enclosing_ellipse_polygon_batch(polys, n_sides=12):
+    """Batch version: compute an approximate minimum enclosing ellipse for
+    each polygon and return an n_sides polygon approximation.
+
+    Parameters
+    ----------
+    polys : list of (Ni, 2) arrays (variable length) or single (N, 2) array
+    n_sides : int
+        Number of vertices for the output polygon (default 12).
+
+    Returns
+    -------
+    list of (n_sides, 2) ndarray or None, one per input polygon.
+    None is returned for degenerate polygons (zero area / too few points).
     """
     if len(polys) == 0:
         return []
 
+    # Accept a single polygon too
     if isinstance(polys, np.ndarray) and polys.ndim == 2:
         polys = [polys]
 
-    # ---- Precomputed constants ----
-    thetas = np.deg2rad(np.arange(0.0, 180.0, 3.0))
-    cos_th = np.cos(thetas)
-    sin_th = np.sin(thetas)
-    t = np.linspace(0.0, 2.0 * np.pi, n_seg, endpoint=False)
-    cos_t = np.cos(t)
-    sin_t = np.sin(t)
-
     lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
-    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)
+    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T,2)
     n_poly = len(polys)
-    n_theta = len(thetas)
-    M = n_seg
 
-    poly_id = np.repeat(np.arange(n_poly), lens)
+    # Vertex -> polygon id
+    poly_id = np.repeat(np.arange(n_poly), lens)                                # (T,)
 
+    # ---- Per-polygon center (mean) ----
     centers = np.zeros((n_poly, 2), dtype=np.float64)
     np.add.at(centers, poly_id, P)
     centers /= lens[:, None]
-    Q = P - centers[poly_id]
+    Q = P - centers[poly_id]                                                     # (T,2)
 
-    qx = Q[:, 0:1]
-    qy = Q[:, 1:2]
-    U = qx * cos_th + qy * sin_th
-    V = -qx * sin_th + qy * cos_th
+    # ---- Per-polygon covariance (vectorized 2x2) ----
+    # cov_xx, cov_xy, cov_yy per polygon
+    qx = Q[:, 0]
+    qy = Q[:, 1]
+    sxx = np.zeros(n_poly); sxy = np.zeros(n_poly); syy = np.zeros(n_poly)
+    np.add.at(sxx, poly_id, qx * qx)
+    np.add.at(sxy, poly_id, qx * qy)
+    np.add.at(syy, poly_id, qy * qy)
+    inv_n = 1.0 / np.maximum(lens - 1, 1)
+    sxx *= inv_n; sxy *= inv_n; syy *= inv_n
 
-    pos_inf = np.inf
-    neg_inf = -np.inf
-    umin = np.full((n_poly, n_theta), pos_inf)
-    umax = np.full((n_poly, n_theta), neg_inf)
-    vmin = np.full_like(umin, pos_inf)
-    vmax = np.full_like(umax, neg_inf)
-    np.minimum.at(umin, poly_id, U)
-    np.maximum.at(umax, poly_id, U)
-    np.minimum.at(vmin, poly_id, V)
-    np.maximum.at(vmax, poly_id, V)
+    # ---- Eigen-decomposition of each 2x2 covariance (closed form) ----
+    # For [[a, b], [b, c]]:
+    #   trace t = a + c, det d = a*c - b^2
+    #   lambda_max = t/2 + sqrt((t/2)^2 - d)
+    #   eigenvector for lambda_max: (b, lambda_max - a) or (lambda_max - c, b)
+    a_cov, b_cov, c_cov = sxx, sxy, syy
+    trace = a_cov + c_cov
+    disc = np.sqrt(np.maximum((trace * 0.5) ** 2 - (a_cov * c_cov - b_cov * b_cov), 0.0))
+    lam1 = trace * 0.5 + disc          # major
+    lam2 = trace * 0.5 - disc          # minor
 
-    half_u = np.maximum(np.abs(umax), np.abs(umin))
-    half_v = np.maximum(np.abs(vmax), np.abs(vmin))
-    valid = (half_u > 1e-9) & (half_v > 1e-9)
-    areas = np.where(valid, half_u * half_v, np.inf)
-    k_best = np.argmax(areas, axis=1)
+    # Eigenvector for lam1 (major axis)
+    # Use (b, lam1 - a) unless that's ~0, then (lam1 - c, b)
+    ev_x = b_cov.copy()
+    ev_y = lam1 - a_cov
+    near_zero = (np.abs(ev_x) < 1e-12) & (np.abs(ev_y) < 1e-12)
+    ev_x[near_zero] = lam1[near_zero] - c_cov[near_zero]
+    ev_y[near_zero] = b_cov[near_zero]
+    # Normalize
+    norm = np.hypot(ev_x, ev_y)
+    norm = np.where(norm < 1e-12, 1.0, norm)
+    ev_x /= norm
+    ev_y /= norm
 
-    idx = np.arange(n_poly)
-    a = half_u[idx, k_best]
-    b = half_v[idx, k_best]
-    c_rot = cos_th[k_best]
-    s_rot = sin_th[k_best]
-    ec = centers
+    # Angle of major axis
+    angle = np.arctan2(ev_y, ev_x)                                              # (n_poly,)
 
-    # ---- Slight off-center, asymmetric bulge ----
-    # Per-polygon random (but fixed for the whole set) distortion parameters:
-    #   - a low-order radial modulation r(theta) = 1 + amp * cos(2*theta + phase)
-    #   - plus a directional expansion toward a random direction
-    # This keeps the shape elliptical-ish but off-center and asymmetric.
-    if rng is None:
-        rng = np.random.default_rng()
+    # ---- Rotate each point into its polygon's principal frame ----
+    # Precomputed per-vertex cos/sin of that vertex's polygon's angle
+    ca = np.cos(angle)[poly_id]
+    sa = np.sin(angle)[poly_id]
+    u =  Q[:, 0] * ca + Q[:, 1] * sa
+    v = -Q[:, 0] * sa + Q[:, 1] * ca
 
-    # Radial modulation amplitude per vertex (small; independent of eccen_amount
-    # so the overall size stays roughly the same).
-    # Use a smooth low-frequency pattern: 1 + amp*cos(2*t + phase) + tilt*cos(t - dir)
-    amp2 = rng.uniform(-1.0, 1.0, size=(n_poly, 1)) * eccen_amount * 0.5
-    phase = rng.uniform(0.0, 2.0 * np.pi, size=(n_poly, 1))
-    tilt = rng.uniform(-1.0, 1.0, size=(n_poly, 1)) * eccen_amount * 0.5
-    tilt_dir = rng.uniform(0.0, 2.0 * np.pi, size=(n_poly, 1))
+    # ---- Per-polygon min/max in the rotated frame ----
+    u_min = np.full(n_poly, np.inf);  u_max = np.full(n_poly, -np.inf)
+    v_min = np.full(n_poly, np.inf);  v_max = np.full(n_poly, -np.inf)
+    np.minimum.at(u_min, poly_id, u)
+    np.maximum.at(u_max, poly_id, u)
+    np.minimum.at(v_min, poly_id, v)
+    np.maximum.at(v_max, poly_id, v)
 
-    # Unit-circle angle per vertex (M,)
-    t_row = t[None, :]                                     # (1, M)
+    # ---- Equivalent to the single-polygon scale logic ----
+    # A0 = sqrt(lam1), B0 = sqrt(lam2), normalized so max = 1
+    A0 = np.sqrt(np.maximum(lam1, 0.0))
+    B0 = np.sqrt(np.maximum(lam2, 0.0))
+    scale0 = np.maximum(np.maximum(A0, B0), 1e-12)
+    A0 /= scale0
+    B0 /= scale0
 
-    # Radial factor (n_poly, M)
-    radial = 1.0 + np.abs(amp2) * (1.0 + 0.5 * np.cos(2.0 * t_row + phase)) \
-              + np.abs(tilt) * (1.0 + 0.5 * np.cos(1.0 * t_row - tilt_dir))
+    # s = max over points of sqrt((u/A0)^2 + (v/B0)^2)
+    # We can't use the min/max bounding box here directly, because the
+    # required scale must enclose the actual points. Compute per-polygon max
+    # of that expression:
+    denom_sq = np.zeros(n_poly)
+    np.maximum.at(denom_sq, poly_id, (u / A0[poly_id]) ** 2 + (v / B0[poly_id]) ** 2)
+    s = np.sqrt(np.maximum(denom_sq, 0.0))
 
-    # Ellipse point in local frame, then scaled by radial factor
-    ex = a[:, None] * cos_t[None, :] * radial
-    ey = b[:, None] * sin_t[None, :] * radial
+    a_axis = s * A0   # semi-major
+    b_axis = s * B0   # semi-minor
 
-    # Apply an extra off-center translation per polygon (in world units),
-    # proportional to a/b so it scales with cell size.
-    shift_scale = eccen_amount * 0.35
-    shift_x = rng.uniform(-1.0, 1.0, size=n_poly) * a * shift_scale
-    shift_y = rng.uniform(-1.0, 1.0, size=n_poly) * b * shift_scale
+    # Ellipse center in the rotated frame
+    cu = (u_max + u_min) * 0.5
+    cv = (v_max + v_min) * 0.5
 
-    c_rot_b = c_rot[:, None]
-    s_rot_b = s_rot[:, None]
-    out_x = ec[:, 0:1] + ex * c_rot_b - ey * s_rot_b + shift_x[:, None]
-    out_y = ec[:, 1:2] + ex * s_rot_b + ey * c_rot_b + shift_y[:, None]
-    out = np.stack([out_x, out_y], axis=2)                 # (n_poly, M, 2)
+    # Back to world frame
+    ec_x = centers[:, 0] + cu * np.cos(angle) - cv * np.sin(angle)
+    ec_y = centers[:, 1] + cu * np.sin(angle) + cv * np.cos(angle)
+    ec = np.column_stack([ec_x, ec_y])                                          # (n_poly, 2)
 
-    # Mark degenerate polygons (no valid orientation) as None
-    return out[np.isfinite(areas[idx, k_best])]
+    # ---- Sample n_sides points on each ellipse, all polygons at once ----
+    thetas = np.linspace(0.0, 2 * np.pi, n_sides, endpoint=False)
+    cos_t = np.cos(thetas)                                                      # (M,)
+    sin_t = np.sin(thetas)
+    M = n_sides
+
+    ex = a_axis[:, None] * cos_t[None, :]                                       # (n_poly, M)
+    ey = b_axis[:, None] * sin_t[None, :]
+    c_rot = np.cos(angle)[:, None]
+    s_rot = np.sin(angle)[:, None]
+    out_x = ec[:, 0:1] + ex * c_rot - ey * s_rot                                # (n_poly, M)
+    out_y = ec[:, 1:2] + ex * s_rot + ey * c_rot
+    out = np.stack([out_x, out_y], axis=2)                                      # (n_poly, M, 2)
+
+    # Degenerate polygons (too few vertices, zero area) -> None
+    bad = (lens < 3) | (a_axis <= 1e-12) | (b_axis <= 1e-12) | ~np.isfinite(a_axis)
+    return out[~bad]
 
 def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                          bias_type, output_shape=None, warp_polygons=False):
@@ -1539,8 +1566,7 @@ def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
         polygons = polygons[order]
     elif output_shape == "ellipse":
         n_seg = 24 if n_seeds <= 500 else 12
-        polygons = min_area_enclosing_ellipse_12gon_batch(polygons, n_seg, rng=rng)
-
+        polygons = min_enclosing_ellipse_polygon_batch(polygons, n_seg)
     
     if warp_polygons:
         centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
