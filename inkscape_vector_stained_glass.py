@@ -1286,14 +1286,240 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
 
 
 # ---------- voronoi cut ----------
+def min_area_rect_axis_aligned_batch(polys):
+    if len(polys) == 0:
+        return np.empty((0, 4, 2), dtype=np.float64)
+
+    lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
+    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T, 2)
+    poly_id = np.repeat(np.arange(len(polys)), lens)                             # (T,)
+
+    pos_inf = np.inf
+    neg_inf = -np.inf
+    xmin = np.full(len(polys), pos_inf)
+    ymin = np.full(len(polys), pos_inf)
+    xmax = np.full(len(polys), neg_inf)
+    ymax = np.full(len(polys), neg_inf)
+    np.minimum.at(xmin, poly_id, P[:, 0])
+    np.minimum.at(ymin, poly_id, P[:, 1])
+    np.maximum.at(xmax, poly_id, P[:, 0])
+    np.maximum.at(ymax, poly_id, P[:, 1])
+
+    # (n_poly, 4, 2)
+    x0 = xmin[:, None]
+    y0 = ymin[:, None]
+    x1 = xmax[:, None]
+    y1 = ymax[:, None]
+    out = np.stack([
+        np.concatenate([x0, y0], axis=1),
+        np.concatenate([x0, y1], axis=1),
+        np.concatenate([x1, y1], axis=1),
+        np.concatenate([x1, y0], axis=1),
+    ], axis=1)  # (n_poly, 4, 2)
+    return out
+
+    """批量求每个多边形的最小外接椭圆，输出 n_seg 边形近似。
+
+    polys : list of (Ni, 2) 数组（长度可不等），或 (N, 2) 单多边形
+    return: list of (n_seg, 2) 或 None，与 polys 一一对应
+
+    做法：把所有多边形拼成一条长数组，用一次性广播完成
+    "每个多边形 × 每个朝向 × 每个顶点"的投影，最后按多边形聚合 argmin。
+    没有 Python 循环（只有一次列表推导做拆分/拼接，O(#polys)）。
+    """
+    if len(polys) == 0:
+        return []
+
+    # 规范化输入：单多边形也接受
+    if isinstance(polys, np.ndarray) and polys.ndim == 2:
+        polys = [polys]
+
+    lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
+    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T, 2)
+    T = len(P)
+    n_poly = len(polys)
+
+    # 顶点 -> 所属多边形 ID
+    poly_id = np.repeat(np.arange(n_poly), lens)               # (T,)
+
+    # 每个多边形的中心（用平均点，向量化 groupby）
+    centers = np.zeros((n_poly, 2), dtype=np.float64)
+    np.add.at(centers, poly_id, P)
+    centers /= lens[:, None]
+    Q = P - centers[poly_id]                                    # (T, 2)
+
+    # (T, 1, 2) x (1, K, 2) -> 投影到 K 个朝向坐标轴
+    # u =  qx*cos + qy*sin ;  v = -qx*sin + qy*cos
+    qx = Q[:, 0:1]
+    qy = Q[:, 1:2]
+    U = qx * _EL_COS + qy * _EL_SIN                            # (T, K)
+    V = -qx * _EL_SIN + qy * _EL_COS                           # (T, K)
+
+    # 按多边形聚合 min/max
+    neg_inf = -np.inf
+    pos_inf = np.inf
+    umin = np.full((n_poly, len(_EL_THETAS)), pos_inf)
+    umax = np.full((n_poly, len(_EL_THETAS)), neg_inf)
+    vmin = np.full_like(umin, pos_inf)
+    vmax = np.full_like(umax, neg_inf)
+    np.minimum.at(umin, poly_id, U)
+    np.maximum.at(umax, poly_id, U)
+    np.minimum.at(vmin, poly_id, V)
+    np.maximum.at(vmax, poly_id, V)
+
+    half_u = (umax - umin) * 0.5                               # (n_poly, K)
+    half_v = (vmax - vmin) * 0.5
+    valid = (half_u > 1e-9) & (half_v > 1e-9)
+    areas = np.where(valid, half_u * half_v, np.inf)
+    k_best = np.argmin(areas, axis=1)                          # (n_poly,)
+
+    # 取最优朝向参数
+    idx = np.arange(n_poly)
+    a = half_u[idx, k_best]                                    # (n_poly,)
+    b = half_v[idx, k_best]
+    c_rot = _EL_COS[k_best]
+    s_rot = _EL_SIN[k_best]
+
+    # 最优朝向下的中心偏移 -> 世界坐标椭圆中心
+    cu = (umax[idx, k_best] + umin[idx, k_best]) * 0.5
+    cv = (vmax[idx, k_best] + vmin[idx, k_best]) * 0.5
+    ec_x = centers[:, 0] + cu * c_rot - cv * s_rot
+    ec_y = centers[:, 1] + cu * s_rot + cv * c_rot
+    ec = np.column_stack([ec_x, ec_y])                         # (n_poly, 2)
+
+    # 12 边形单位圆采样，全部多边形一次广播生成
+    # local: (n_poly, M, 2)
+    ex = (a[:, None] * _EL_COS_T[None, :])                     # (n_poly, M)
+    ey = (b[:, None] * _EL_SIN_T[None, :])
+    c_rot = c_rot[:, None]
+    s_rot = s_rot[:, None]
+    out_x = ec[:, 0:1] + ex * c_rot - ey * s_rot               # (n_poly, M)
+    out_y = ec[:, 1:2] + ex * s_rot + ey * c_rot
+    out = np.stack([out_x, out_y], axis=2)                     # (n_poly, M, 2)
+
+    # 未找到合法椭圆的条目返回 None（面积 inf 表示退化多边形）
+    bad = ~np.isfinite(areas[idx, k_best])
+    result = [None if bad[i] else out[i] for i in range(n_poly)]
+    return result
+
+def min_area_enclosing_ellipse_12gon_batch(polys, n_seg=12, eccen_amount=0.18, rng=None):
+    """Batch-compute the minimum-area enclosing ellipse of each polygon,
+    returning an n_seg-gon approximation with a slight off-center bulge.
+
+    eccen_amount : 0.0 = perfect ellipse; ~0.15-0.3 gives a gentle
+                   asymmetric bulge (off-center, "pebble" look).
+    rng          : np.random.Generator (optional; for reproducible jitter)
+    """
+    if len(polys) == 0:
+        return []
+
+    if isinstance(polys, np.ndarray) and polys.ndim == 2:
+        polys = [polys]
+
+    # ---- Precomputed constants ----
+    thetas = np.deg2rad(np.arange(0.0, 180.0, 3.0))
+    cos_th = np.cos(thetas)
+    sin_th = np.sin(thetas)
+    t = np.linspace(0.0, 2.0 * np.pi, n_seg, endpoint=False)
+    cos_t = np.cos(t)
+    sin_t = np.sin(t)
+
+    lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
+    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)
+    n_poly = len(polys)
+    n_theta = len(thetas)
+    M = n_seg
+
+    poly_id = np.repeat(np.arange(n_poly), lens)
+
+    centers = np.zeros((n_poly, 2), dtype=np.float64)
+    np.add.at(centers, poly_id, P)
+    centers /= lens[:, None]
+    Q = P - centers[poly_id]
+
+    qx = Q[:, 0:1]
+    qy = Q[:, 1:2]
+    U = qx * cos_th + qy * sin_th
+    V = -qx * sin_th + qy * cos_th
+
+    pos_inf = np.inf
+    neg_inf = -np.inf
+    umin = np.full((n_poly, n_theta), pos_inf)
+    umax = np.full((n_poly, n_theta), neg_inf)
+    vmin = np.full_like(umin, pos_inf)
+    vmax = np.full_like(umax, neg_inf)
+    np.minimum.at(umin, poly_id, U)
+    np.maximum.at(umax, poly_id, U)
+    np.minimum.at(vmin, poly_id, V)
+    np.maximum.at(vmax, poly_id, V)
+
+    half_u = (umax - umin) * 0.5
+    half_v = (vmax - vmin) * 0.5
+    valid = (half_u > 1e-9) & (half_v > 1e-9)
+    areas = np.where(valid, half_u * half_v, np.inf)
+    k_best = np.argmin(areas, axis=1)
+
+    idx = np.arange(n_poly)
+    a = half_u[idx, k_best]
+    b = half_v[idx, k_best]
+    c_rot = cos_th[k_best]
+    s_rot = sin_th[k_best]
+
+    cu = (umax[idx, k_best] + umin[idx, k_best]) * 0.5
+    cv = (vmax[idx, k_best] + vmin[idx, k_best]) * 0.5
+    ec_x = centers[:, 0] + cu * c_rot - cv * s_rot
+    ec_y = centers[:, 1] + cu * s_rot + cv * c_rot
+    ec = np.column_stack([ec_x, ec_y])
+
+    # ---- Slight off-center, asymmetric bulge ----
+    # Per-polygon random (but fixed for the whole set) distortion parameters:
+    #   - a low-order radial modulation r(theta) = 1 + amp * cos(2*theta + phase)
+    #   - plus a directional expansion toward a random direction
+    # This keeps the shape elliptical-ish but off-center and asymmetric.
+    if rng is None:
+        rng = np.random.default_rng()
+
+    # Radial modulation amplitude per vertex (small; independent of eccen_amount
+    # so the overall size stays roughly the same).
+    # Use a smooth low-frequency pattern: 1 + amp*cos(2*t + phase) + tilt*cos(t - dir)
+    amp2 = rng.uniform(-1.0, 1.0, size=(n_poly, 1)) * eccen_amount * 0.5
+    phase = rng.uniform(0.0, 2.0 * np.pi, size=(n_poly, 1))
+    tilt = rng.uniform(-1.0, 1.0, size=(n_poly, 1)) * eccen_amount * 0.5
+    tilt_dir = rng.uniform(0.0, 2.0 * np.pi, size=(n_poly, 1))
+
+    # Unit-circle angle per vertex (M,)
+    t_row = t[None, :]                                     # (1, M)
+
+    # Radial factor (n_poly, M)
+    radial = 1.0 + np.abs(amp2) * (0.5 + 0.5 * np.cos(2.0 * t_row + phase)) \
+              + np.abs(tilt) * (0.5 + 0.5 * np.cos(1.0 * t_row - tilt_dir))
+
+    # Ellipse point in local frame, then scaled by radial factor
+    ex = a[:, None] * cos_t[None, :] * radial
+    ey = b[:, None] * sin_t[None, :] * radial
+
+    # Apply an extra off-center translation per polygon (in world units),
+    # proportional to a/b so it scales with cell size.
+    shift_scale = eccen_amount * 0.35
+    shift_x = rng.uniform(-1.0, 1.0, size=n_poly) * a * shift_scale
+    shift_y = rng.uniform(-1.0, 1.0, size=n_poly) * b * shift_scale
+
+    c_rot_b = c_rot[:, None]
+    s_rot_b = s_rot[:, None]
+    out_x = ec[:, 0:1] + ex * c_rot_b - ey * s_rot_b + shift_x[:, None]
+    out_y = ec[:, 1:2] + ex * s_rot_b + ey * c_rot_b + shift_y[:, None]
+    out = np.stack([out_x, out_y], axis=2)                 # (n_poly, M, 2)
+
+    # Mark degenerate polygons (no valid orientation) as None
+    return out[np.isfinite(areas[idx, k_best])]
 
 def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                         bias_type, poly_to_rect=False):
+                         bias_type, output_shape=None, warp_polygons=False):
     seeds = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds, img_small, rng, bias_type=bias_type)
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
 
     def _voronoi_process(args):
-        i, seeds, rect, poly_to_rect = args
+        i, seeds, rect = args
         poly = voronoi_cell(i, seeds, rect, None)
         if poly is None or len(poly) < 3:
             return
@@ -1307,18 +1533,26 @@ def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
         if np.prod(hi - lo) < 4.0:
             return
 
-        if poly_to_rect:
-            poly = np.asarray([
-                lo,
-                (lo[0], hi[1]),
-                hi,
-                (hi[0], lo[1]),
-            ])
         return poly
 
-    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect, poly_to_rect) for i in range(len(seeds))]) if x is not None]
-    if poly_to_rect:
-        polygons.sort(key=lambda x: (x[2] - x[0]).prod(), reverse=True)
+    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect) for i in range(len(seeds))]) if x is not None]
+    if output_shape == "rect":
+        polygons = min_area_rect_axis_aligned_batch(polygons)
+        side_x = polygons[:, 2, 0] - polygons[:, 0, 0]
+        side_y = polygons[:, 2, 1] - polygons[:, 0, 1]
+        order = np.argsort(-(side_x * side_y))
+        polygons = polygons[order]
+    elif output_shape == "ellipse":
+        polygons = min_area_enclosing_ellipse_12gon_batch(polygons, rng=rng)
+
+    
+    if warp_polygons:
+        centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
+        lengths = [len(poly) for poly in polygons]
+        merged = np.concatenate(polygons)
+        merged = warp_points(merged, centers, w, h, rng)
+        polygons = np.split(merged, np.cumsum(lengths)[:-1])
+
     return polygons
 
 
@@ -1413,7 +1647,12 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
         )
         pars.add_argument(
             "--cell_shape", type=str, default="voronoi",
-            choices=["voronoi", "triangles", "quads", "knife_cut", "metro", "flowers", "flowers_soft", "river", "flowers_in_river", "splinters", "crystals", "poster_wall"]
+            choices=[
+                "voronoi", "triangles", "quads", "knife_cut",
+                "metro", "flowers", "flowers_soft", "river",
+                "flowers_in_river", "splinters", "crystals", "poster_wall",
+                "pebbles", "pebbles_in_river"
+            ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
         pars.add_argument("--n_seeds", type=int, default=600)
@@ -1560,7 +1799,17 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
         elif cell_shape == "poster_wall":
             polygons = voronoi_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                bias_type=self.options.bias_type, poly_to_rect=True
+                bias_type=self.options.bias_type, output_shape="rect"
+            )
+        elif cell_shape == "pebbles":
+            polygons = voronoi_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type, output_shape="ellipse"
+            )
+        elif cell_shape == "pebbles_in_river":
+            polygons = voronoi_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type, output_shape="ellipse", warp_polygons=True
             )
         else:
             polygons = voronoi_cut_cells(

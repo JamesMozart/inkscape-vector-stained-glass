@@ -25,7 +25,7 @@ def clip_polygon_halfplane(poly, a, b, c):
         return p1 + t[:, None] * (p2 - p1)
 
     inside_idx = np.nonzero(inside)[0]
-    intersect_idx = np.nonzero(inside ^ np.roll(inside, 1))[0]
+    intersect_idx = np.nonzero(np.diff(inside, prepend=inside[-1]))[0]
     idx = np.argsort(np.concatenate([intersect_idx, inside_idx]))
     intersect_points = _intersect(poly[intersect_idx - 1], poly[intersect_idx])
     return np.concatenate([intersect_points, poly[inside]])[idx]
@@ -59,7 +59,7 @@ def clip_polygon_halfplane_both(poly, a, b, c, eps=1e-9):
     def _clip(inside):
         """Sutherland-Hodgman using a precomputed inside mask."""
         inside_idx = np.nonzero(inside)[0]
-        intersect_idx = np.nonzero(inside ^ np.roll(inside, 1))[0]
+        intersect_idx = np.nonzero(np.diff(inside, prepend=inside[-1]))[0]
         idx = np.argsort(np.concatenate([intersect_idx, inside_idx]))
         intersect_points = _intersect(poly[intersect_idx - 1], poly[intersect_idx])
         return np.concatenate([intersect_points, poly[inside]])[idx]
