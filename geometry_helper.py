@@ -1,4 +1,5 @@
 import numpy as np
+from image_helper import thread_pool
 
 # ---------- Geometry helpers ----------
 
@@ -301,6 +302,22 @@ def polygon_area(poly):
     return 0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1)))
 
 
+def polygon_area_batch(polys):
+    n_poly = len(polys)
+    lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
+    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T, 2)
+    PN = np.concatenate([np.roll(np.asarray(p, dtype=np.float64), -1, axis=0) for p in polys], axis=0)  # (T, 2)
+    poly_id = np.repeat(np.arange(n_poly), lens)
+
+    x, y = P[..., 0], P[..., 1]
+    xn, yn = PN[..., 0], PN[..., 1]
+    cross = x * yn - xn * y                # (N,) signed cross terms
+    A = np.zeros(n_poly)
+    np.add.at(A, poly_id, cross)
+    A *= 0.5
+    return np.abs(A)
+
+
 def polygon_centroid(poly):
     """Area centroid of a polygon. Returns (2,)."""
     p = np.asarray(poly, dtype=np.float64)
@@ -316,3 +333,58 @@ def polygon_centroid(poly):
     Cx = ((x + xn) * cross).sum() / (6.0 * A)
     Cy = ((y + yn) * cross).sum() / (6.0 * A)
     return np.array([Cx, Cy])
+
+
+def polygon_centroid_batch(polys):
+    n_poly = len(polys)
+    lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
+    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T, 2)
+    PN = np.concatenate([np.roll(np.asarray(p, dtype=np.float64), -1, axis=0) for p in polys], axis=0)  # (T, 2)
+    poly_id = np.repeat(np.arange(n_poly), lens)
+
+    x, y = P[..., 0], P[..., 1]
+    xn, yn = PN[..., 0], PN[..., 1]
+    cross = x * yn - xn * y                # (N,) signed cross terms
+    A = np.zeros(n_poly)
+    np.add.at(A, poly_id, cross)
+    A *= 0.5
+
+    xsum = np.zeros(n_poly)
+    ysum = np.zeros(n_poly)
+    np.add.at(xsum, poly_id, ((x + xn) * cross))
+    np.add.at(ysum, poly_id, ((y + yn) * cross))
+    Cx = xsum / (6.0 * A)
+    Cy = ysum / (6.0 * A)
+
+    bad = ~(np.isfinite(Cx) & np.isfinite(Cy))
+
+    if bad.any():
+        bad_id = poly_id[np.isin(poly_id, np.nonzero(bad)[0])]
+        xsum = np.zeros(len(bad_id))
+        ysum = np.zeros(len(bad_id))
+        np.add.at(xsum, bad_id, x[bad_id])
+        np.add.at(ysum, bad_id, y[bad_id])
+        Cx[bad] = xsum / lens[bad]
+        Cy[bad] = ysum / lens[bad]
+
+    return np.column_stack([Cx, Cy])
+
+def voronoi_batch(seeds, rect):
+    def _voronoi_process(args):
+        i, seeds, rect = args
+        poly = voronoi_cell(i, seeds, rect, None)
+        if poly is None or len(poly) < 3:
+            return
+        poly = simplify_poly(poly)
+        if len(poly) < 3:
+            return
+
+        lo = np.min(poly, axis=0)
+        hi = np.max(poly, axis=0)
+
+        if np.prod(hi - lo) < 4.0:
+            return
+        return poly
+
+    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect) for i in range(len(seeds))]) if x is not None]
+    return polygons

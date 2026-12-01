@@ -10,8 +10,8 @@ from PIL import Image, ImageFilter
 from inkex.units import convert_unit
 
 from image_helper import pil_quantize_indices, same_color_components, component_representative_points_dt, simple_saliency, thread_pool
-from geometry_helper import clip_polygon_halfplane_both, clip_polygon_rect, solve_linear_abc, voronoi_cell, simplify_poly, snap_points_to_rect,\
-    dedupe_points, ray_polygon_intersections, polygon_area, polygon_centroid
+from geometry_helper import clip_polygon_halfplane_both, clip_polygon_rect, solve_linear_abc, simplify_poly, snap_points_to_rect,\
+    dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch
 
 
 # ---------- Bowyer-Watson Delaunay triangulation (numpy only) ----------
@@ -978,47 +978,29 @@ def flowers_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
     seeds = manual_seeds if is_manual_seed else generate_seeds(w, h, rng.integers(1, 5, endpoint=True), img_small, rng, bias_type)
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
 
-    def _process_voronoi(args):
-        i, seeds, is_manual_seed, rect = args
-        poly = voronoi_cell(i, seeds, rect, None)
-        if poly is None or len(poly) < 3:
-            return
-        poly = simplify_poly(poly)
-        if len(poly) < 3:
-            return
-
-        lo = np.min(poly, axis=0)
-        hi = np.max(poly, axis=0)
-
-        if np.prod(hi - lo) < 4.0:
-            return
-
-        # use manual seed as flower center if provided
-        centroid = seeds[i] if is_manual_seed else polygon_centroid(poly)
-
-        return poly, centroid, polygon_area(poly)
-
     if len(seeds) == 0:
         seeds = np.round((w / 2, h / 2))
     
     if len(seeds) <= 1:
-        poly_infos = [[rect, seeds[0], w * h]]
+        polygons = [rect]
+        centroids = [seeds[0]]
     else:
-        poly_infos = [x for x in thread_pool.map(_process_voronoi, [(i, seeds, is_manual_seed, rect) for i in range(len(seeds))]) if x is not None]
-    areas = np.asarray([x[2] for x in poly_infos])
+        polygons = voronoi_batch(seeds, rect)
+        # use manual seed as flower center if provided
+        centroids = seeds if is_manual_seed else polygon_centroid_batch(polygons)
+    areas = polygon_area_batch(polygons)
     n_sub_seeds = np.ceil(areas / areas.sum() * n_seeds).astype(np.int32)
     final_polys = []
 
     def _process_poly(args):
-        poly_info, n_sub_seedi = args
-        poly, centroid, area = poly_info
+        poly, centroid, n_sub_seedi = args
         n_petals = 12 if n_sub_seedi > 12 else math.ceil(n_sub_seedi / 2)
         seeds_per_petal = math.ceil(n_sub_seedi / n_petals)
         sub_seeds = flower_seeds(centroid, poly, n_petals=n_petals, seeds_per_petal=seeds_per_petal)
-        return [voronoi_cell(j, sub_seeds, poly, None) for j in range(len(sub_seeds))]
+        return voronoi_batch(sub_seeds, poly)
             
-    for x in thread_pool.map(_process_poly, list(zip(poly_infos, n_sub_seeds))):
-        final_polys.extend([p for p in x if p is not None])
+    for x in thread_pool.map(_process_poly, list(zip(polygons, centroids, n_sub_seeds))):
+        final_polys.extend(x)
     return final_polys
 
 
@@ -1028,70 +1010,31 @@ def flowers_soft_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_s
     seeds = manual_seeds if is_manual_seed else generate_seeds(w, h, rng.integers(1, 5, endpoint=True), img_small, rng, bias_type)
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
 
-    def _process_voronoi(args):
-        i, seeds, is_manual_seed, rect = args
-        poly = voronoi_cell(i, seeds, rect, None)
-        if poly is None or len(poly) < 3:
-            return
-        poly = simplify_poly(poly)
-        if len(poly) < 3:
-            return
-
-        lo = np.min(poly, axis=0)
-        hi = np.max(poly, axis=0)
-
-        if np.prod(hi - lo) < 4.0:
-            return
-
-        # use manual seed as flower center if provided
-        centroid = seeds[i] if is_manual_seed else polygon_centroid(poly)
-
-        return poly, centroid, polygon_area(poly)
-
     if len(seeds) == 0:
         seeds = np.round((w / 2, h / 2))
     
     if len(seeds) <= 1:
-        poly_infos = [[rect, seeds[0], w * h]]
+        polygons = [rect]
+        centroids = [seeds[0]]
     else:
-        poly_infos = [x for x in thread_pool.map(_process_voronoi, [(i, seeds, is_manual_seed, rect) for i in range(len(seeds))]) if x is not None]
-    areas = np.asarray([x[2] for x in poly_infos])
+        polygons = voronoi_batch(seeds, rect)
+        # use manual seed as flower center if provided
+        centroids = seeds if is_manual_seed else polygon_centroid_batch(polygons)
+    areas = polygon_area_batch(polygons)
     n_sub_seeds = np.ceil(areas / areas.sum() * n_seeds).astype(np.int32)
 
     final_seeds = []
-    for (poly, centroid, area), n_sub_seedi in zip(poly_infos, n_sub_seeds):
+    for poly, centroid, n_sub_seedi in zip(polygons, centroids, n_sub_seeds):
         n_petals = 12 if n_sub_seedi > 12 else math.ceil(n_sub_seedi / 2)
         seeds_per_petal = math.ceil(n_sub_seedi / n_petals)
         final_seeds.append(flower_seeds(centroid, poly, n_petals=n_petals, seeds_per_petal=seeds_per_petal))
 
-    final_seeds = dedupe_points(np.concatenate(final_seeds), eps=2)
-    
-    def _process_poly(args):
-        i, seeds, rect = args
-        poly = voronoi_cell(i, seeds, rect, None)
-        if poly is None or len(poly) < 3:
-            return
-        poly = simplify_poly(poly)
-        if len(poly) < 3:
-            return
-
-        lo = np.min(poly, axis=0)
-        hi = np.max(poly, axis=0)
-
-        if np.prod(hi - lo) < 4.0:
-            return
-        
-        return poly
-        
-    final_polys = [x for x in thread_pool.map(_process_poly, [(i, final_seeds, rect) for i in range(len(final_seeds))]) if x is not None]
+    final_seeds = dedupe_points(np.concatenate(final_seeds), eps=2)       
+    final_polys = voronoi_batch(final_seeds, rect)
 
     if warp_polygons:
         centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
-        
-        lengths = [len(poly) for poly in final_polys]
-        merged = np.concatenate(final_polys)
-        merged = warp_points(merged, centers, w, h, rng)
-        final_polys = np.split(merged, np.cumsum(lengths)[:-1])
+        final_polys = warp_polygons_batch(final_polys, centers, w, h, rng)
 
     return final_polys
 
@@ -1148,6 +1091,12 @@ def warp_points(P, p_centers, w, h, rng,
     return P
 
 
+def warp_polygons_batch(polygons, centers, w, h, rng):
+    lengths = [len(poly) for poly in polygons]
+    merged = np.concatenate(polygons)
+    merged = warp_points(merged, centers, w, h, rng)
+    return np.split(merged, np.cumsum(lengths)[:-1])
+
 
 def river_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                     bias_type):
@@ -1155,34 +1104,14 @@ def river_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, m
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
     seeds = generate_seeds(w, h, n_seeds, img_small, rng, bias_type=bias_type)
 
-    def _voronoi_process(args):
-        i, seeds, rect = args
-        poly = voronoi_cell(i, seeds, rect, None)
-        if poly is None or len(poly) < 3:
-            return
-        poly = simplify_poly(poly)
-        if len(poly) < 3:
-            return
-
-        lo = np.min(poly, axis=0)
-        hi = np.max(poly, axis=0)
-
-        if np.prod(hi - lo) < 4.0:
-            return
-        
-        return poly
-
-    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect) for i in range(len(seeds))]) if x is not None]
+    polygons = voronoi_batch(seeds, rect)
 
     if len(manual_seeds) > 0:
         centers = manual_seeds
     else:
         centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
     
-    lengths = [len(poly) for poly in polygons]
-    merged = np.concatenate(polygons)
-    merged = warp_points(merged, centers, w, h, rng)
-    polygons = np.split(merged, np.cumsum(lengths)[:-1])
+    polygons = warp_polygons_batch(polygons, centers, w, h, rng)
 
     return polygons
 
@@ -1318,90 +1247,7 @@ def min_area_rect_axis_aligned_batch(polys):
     ], axis=1)  # (n_poly, 4, 2)
     return out
 
-    """批量求每个多边形的最小外接椭圆，输出 n_seg 边形近似。
-
-    polys : list of (Ni, 2) 数组（长度可不等），或 (N, 2) 单多边形
-    return: list of (n_seg, 2) 或 None，与 polys 一一对应
-
-    做法：把所有多边形拼成一条长数组，用一次性广播完成
-    "每个多边形 × 每个朝向 × 每个顶点"的投影，最后按多边形聚合 argmin。
-    没有 Python 循环（只有一次列表推导做拆分/拼接，O(#polys)）。
-    """
-    if len(polys) == 0:
-        return []
-
-    # 规范化输入：单多边形也接受
-    if isinstance(polys, np.ndarray) and polys.ndim == 2:
-        polys = [polys]
-
-    lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
-    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T, 2)
-    T = len(P)
-    n_poly = len(polys)
-
-    # 顶点 -> 所属多边形 ID
-    poly_id = np.repeat(np.arange(n_poly), lens)               # (T,)
-
-    # 每个多边形的中心（用平均点，向量化 groupby）
-    centers = np.zeros((n_poly, 2), dtype=np.float64)
-    np.add.at(centers, poly_id, P)
-    centers /= lens[:, None]
-    Q = P - centers[poly_id]                                    # (T, 2)
-
-    # (T, 1, 2) x (1, K, 2) -> 投影到 K 个朝向坐标轴
-    # u =  qx*cos + qy*sin ;  v = -qx*sin + qy*cos
-    qx = Q[:, 0:1]
-    qy = Q[:, 1:2]
-    U = qx * _EL_COS + qy * _EL_SIN                            # (T, K)
-    V = -qx * _EL_SIN + qy * _EL_COS                           # (T, K)
-
-    # 按多边形聚合 min/max
-    neg_inf = -np.inf
-    pos_inf = np.inf
-    umin = np.full((n_poly, len(_EL_THETAS)), pos_inf)
-    umax = np.full((n_poly, len(_EL_THETAS)), neg_inf)
-    vmin = np.full_like(umin, pos_inf)
-    vmax = np.full_like(umax, neg_inf)
-    np.minimum.at(umin, poly_id, U)
-    np.maximum.at(umax, poly_id, U)
-    np.minimum.at(vmin, poly_id, V)
-    np.maximum.at(vmax, poly_id, V)
-
-    half_u = (umax - umin) * 0.5                               # (n_poly, K)
-    half_v = (vmax - vmin) * 0.5
-    valid = (half_u > 1e-9) & (half_v > 1e-9)
-    areas = np.where(valid, half_u * half_v, np.inf)
-    k_best = np.argmin(areas, axis=1)                          # (n_poly,)
-
-    # 取最优朝向参数
-    idx = np.arange(n_poly)
-    a = half_u[idx, k_best]                                    # (n_poly,)
-    b = half_v[idx, k_best]
-    c_rot = _EL_COS[k_best]
-    s_rot = _EL_SIN[k_best]
-
-    # 最优朝向下的中心偏移 -> 世界坐标椭圆中心
-    cu = (umax[idx, k_best] + umin[idx, k_best]) * 0.5
-    cv = (vmax[idx, k_best] + vmin[idx, k_best]) * 0.5
-    ec_x = centers[:, 0] + cu * c_rot - cv * s_rot
-    ec_y = centers[:, 1] + cu * s_rot + cv * c_rot
-    ec = np.column_stack([ec_x, ec_y])                         # (n_poly, 2)
-
-    # 12 边形单位圆采样，全部多边形一次广播生成
-    # local: (n_poly, M, 2)
-    ex = (a[:, None] * _EL_COS_T[None, :])                     # (n_poly, M)
-    ey = (b[:, None] * _EL_SIN_T[None, :])
-    c_rot = c_rot[:, None]
-    s_rot = s_rot[:, None]
-    out_x = ec[:, 0:1] + ex * c_rot - ey * s_rot               # (n_poly, M)
-    out_y = ec[:, 1:2] + ex * s_rot + ey * c_rot
-    out = np.stack([out_x, out_y], axis=2)                     # (n_poly, M, 2)
-
-    # 未找到合法椭圆的条目返回 None（面积 inf 表示退化多边形）
-    return out[np.isfinite(areas[idx, k_best])]
-
-
-def min_enclosing_ellipse_polygon_batch(polys, n_sides=12):
+def min_enclosing_ellipse_polygon_batch(polys, n_sides=12, rng=None):
     """Batch version: compute an approximate minimum enclosing ellipse for
     each polygon and return an n_sides polygon approximation.
 
@@ -1521,14 +1367,18 @@ def min_enclosing_ellipse_polygon_batch(polys, n_sides=12):
     thetas = np.linspace(0.0, 2 * np.pi, n_sides, endpoint=False)
     cos_t = np.cos(thetas)                                                      # (M,)
     sin_t = np.sin(thetas)
-    M = n_sides
 
     ex = a_axis[:, None] * cos_t[None, :]                                       # (n_poly, M)
     ey = b_axis[:, None] * sin_t[None, :]
     c_rot = np.cos(angle)[:, None]
     s_rot = np.sin(angle)[:, None]
-    out_x = ec[:, 0:1] + ex * c_rot - ey * s_rot                                # (n_poly, M)
-    out_y = ec[:, 1:2] + ex * s_rot + ey * c_rot
+    phase = rng.uniform(0.0, 2.0 * np.pi, size=n_poly)
+    amp = rng.uniform(0.0, 0.3, size=n_poly)
+    freq = rng.choice(3, n_poly)
+    radical = 1.0 + amp[:, None] * (1 + np.cos(phase[:, None] + thetas[None, :] * freq[:, None]))
+    out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot)                                # (n_poly, M)
+    out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot) * radical
+
     out = np.stack([out_x, out_y], axis=2)                                      # (n_poly, M, 2)
 
     # Degenerate polygons (too few vertices, zero area) -> None
@@ -1540,24 +1390,7 @@ def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
     seeds = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds, img_small, rng, bias_type=bias_type)
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
 
-    def _voronoi_process(args):
-        i, seeds, rect = args
-        poly = voronoi_cell(i, seeds, rect, None)
-        if poly is None or len(poly) < 3:
-            return
-        poly = simplify_poly(poly)
-        if len(poly) < 3:
-            return
-
-        lo = np.min(poly, axis=0)
-        hi = np.max(poly, axis=0)
-
-        if np.prod(hi - lo) < 4.0:
-            return
-
-        return poly
-
-    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect) for i in range(len(seeds))]) if x is not None]
+    polygons = voronoi_batch(seeds, rect)
     if output_shape == "rect":
         polygons = min_area_rect_axis_aligned_batch(polygons)
         side_x = polygons[:, 2, 0] - polygons[:, 0, 0]
@@ -1566,14 +1399,11 @@ def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
         polygons = polygons[order]
     elif output_shape == "ellipse":
         n_seg = 24 if n_seeds <= 500 else 12
-        polygons = min_enclosing_ellipse_polygon_batch(polygons, n_seg)
+        polygons = min_enclosing_ellipse_polygon_batch(polygons, n_seg, rng)
     
     if warp_polygons:
         centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
-        lengths = [len(poly) for poly in polygons]
-        merged = np.concatenate(polygons)
-        merged = warp_points(merged, centers, w, h, rng)
-        polygons = np.split(merged, np.cumsum(lengths)[:-1])
+        polygons = warp_polygons_batch(polygons, centers, w, h, rng)
 
     return polygons
 
@@ -1594,24 +1424,7 @@ def crystals_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds
     v = (diff / (d[..., None] ** 2)).sum(axis=1) * nr / np.sqrt(len(centers)) * 5   # (N, 2)
     seeds += v
 
-    def _voronoi_process(args):
-        i, seeds, rect = args
-        poly = voronoi_cell(i, seeds, rect, None)
-        if poly is None or len(poly) < 3:
-            return
-        poly = simplify_poly(poly)
-        if len(poly) < 3:
-            return
-
-        lo = np.min(poly, axis=0)
-        hi = np.max(poly, axis=0)
-
-        if np.prod(hi - lo) < 4.0:
-            return
-        return poly
-
-    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect) for i in range(len(seeds))]) if x is not None]
-    return polygons
+    return voronoi_batch(seeds, rect)
 
 # ---------- Triangle-based per-cell sampling ----------
 
