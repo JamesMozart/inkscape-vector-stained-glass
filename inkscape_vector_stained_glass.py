@@ -1518,7 +1518,7 @@ def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
     
     big_polygons = polygons[-len(centers):]
 
-    polygons = polygons[len(centers):]
+    polygons = polygons[:-len(centers)]
     for x in thread_pool.map(_process_inner, zip(big_polygons, centers)):
         polygons.extend(x)
 
