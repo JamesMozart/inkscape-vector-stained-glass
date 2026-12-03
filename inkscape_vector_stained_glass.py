@@ -1426,6 +1426,104 @@ def crystals_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds
 
     return voronoi_batch(seeds, rect)
 
+# awn cut
+def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                         bias_type):
+    centers = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds // 100 + 1, img_small, rng, bias_type=bias_type)
+    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+
+    seeds = grid_seeds(w, h, n_seeds)
+    nr = np.sqrt(w * h / len(centers)) / 2 * rng.uniform(0.5, 2.0, size=len(centers))
+    # (N, M, 2)
+    diff = seeds[:, None, :] - centers[None, :, :]
+    d = np.sqrt((diff ** 2).sum(axis=-1))
+    dvalid = np.logical_and.reduce(d > nr[None, :], axis=-1)
+    seeds = seeds[dvalid]
+    # put centers on top to cover some bad small cell cuts
+    seeds = np.concatenate([seeds, centers])
+    weights = np.zeros(len(seeds))
+    weights[-len(centers):] = (nr * 0.9) ** 2
+
+    def _process_inner(args):
+        poly, centeroid = args
+        P = poly - centeroid
+
+        thetas = np.atan2(P[:, 1], P[:, 0])
+        dthetas = np.abs(np.diff(thetas, prepend=thetas[-1]))
+        dthetas = np.minimum(dthetas, 2 * np.pi - dthetas)
+        max_angle_step = np.pi / 6
+        bad = dthetas > max_angle_step
+
+        if bad.any():
+            bad_idx = np.nonzero(bad)[0]
+            segs = np.ceil(dthetas[bad] / max_angle_step)
+            Pgood = np.split(P, bad_idx)
+            Plist = []
+            for i, (idx, n) in enumerate(zip(bad_idx, segs)):
+                Plist.append(Pgood[i])
+                Plist.append(P[idx - 1] + (P[idx] - P[idx - 1])[None, :] * (np.arange(1, n) / n)[:, None])
+            Plist.append(Pgood[-1])
+            P = np.concatenate(Plist)
+
+        thetas = np.atan2(P[:, 1], P[:, 0])
+        dthetas = np.abs(np.diff(thetas, prepend=thetas[-1]))
+        dthetas = np.minimum(dthetas, 2 * np.pi - dthetas)
+        min_angle_step = np.pi / 12
+
+        good_idx = []
+        sumdt = 0
+        for i, dt in enumerate(dthetas):
+            sumdt += dt
+            if sumdt > min_angle_step:
+                good_idx.append(i)
+                sumdt = 0
+
+        Pgood = P[good_idx]
+
+        PNgood = np.roll(Pgood, -1, axis=0)
+        Pinner = (Pgood + PNgood) / 2 * 2 / 3
+
+        polys_outer = []
+
+        for i, inext, pin in zip(good_idx, np.roll(good_idx, -1), Pinner):
+            if i < inext:
+                part = P[i: inext + 1]
+            else:
+                part = np.concatenate([P[i:], P[:inext + 1]])
+            polys_outer.append(np.concatenate([part, [pin]]) + centeroid)
+
+        polys_inner = np.stack([
+            PNgood / 3,
+            Pinner,
+            PNgood,
+            np.roll(Pinner, -1, axis=0)
+        ], axis=-2) + centeroid
+
+        polys_inner2 = np.stack([
+            np.zeros_like(Pgood),
+            Pgood / 3,
+            Pinner,
+            PNgood / 3
+        ], axis=-2) + centeroid
+
+        out = []
+        out.extend(polys_outer)
+        out.extend(polys_inner)
+        out.extend(polys_inner2)
+
+        return out
+
+
+    polygons = voronoi_batch(seeds, rect, weights=weights)
+    
+    big_polygons = polygons[-len(centers):]
+
+    polygons = polygons[len(centers):]
+    for x in thread_pool.map(_process_inner, zip(big_polygons, centers)):
+        polygons.extend(x)
+
+    return polygons
+
 # ---------- Triangle-based per-cell sampling ----------
 
 def dominant_palette_index_for_polygons(polygons, pal_indices, n_palette, w, h):
@@ -1486,7 +1584,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "voronoi", "triangles", "quads", "knife_cut",
                 "metro", "flowers", "flowers_soft", "river",
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
-                "pebbles", "pebbles_in_river"
+                "pebbles", "pebbles_in_river", "awns"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -1645,6 +1743,11 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             polygons = voronoi_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type, output_shape="ellipse", warp_polygons=True
+            )
+        elif cell_shape == "awns":
+            polygons = awns_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
             )
         else:
             polygons = voronoi_cut_cells(
