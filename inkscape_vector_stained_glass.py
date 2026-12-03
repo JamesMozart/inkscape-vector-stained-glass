@@ -1486,9 +1486,11 @@ def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
         polys_outer = []
 
         for i, inext, pin in zip(good_idx, np.roll(good_idx, -1), Pinner):
-            if i > inext:
-                inext -= len(P)
-            polys_outer.append(np.concatenate([P[i: inext + 1], [pin]]) + centeroid)
+            if i < inext:
+                part = P[i: inext + 1]
+            else:
+                part = np.concatenate([P[i:], P[:inext + 1]])
+            polys_outer.append(np.concatenate([part, [pin]]) + centeroid)
 
         polys_inner = np.stack([
             PNgood / 3,
@@ -1517,7 +1519,7 @@ def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
     big_polygons = polygons[-len(centers):]
 
     polygons = polygons[len(centers):]
-    for x in thread_pool.map(_process_inner, [(poly, centeroid) for poly, centeroid in zip(big_polygons, centers)]):
+    for x in thread_pool.map(_process_inner, zip(big_polygons, centers)):
         polygons.extend(x)
 
     return polygons
