@@ -101,7 +101,7 @@ def solve_linear_abc(pts1, pts2):
     ])
 
 
-def voronoi_cell(i, seeds, poly, neighbors_idx=None, eps=1e-9, n_cut_limit=None):
+def voronoi_cell(i, seeds, poly, neighbors_idx=None, eps=1e-9, n_cut_limit=None, weights=None):
     """Compute Voronoi cell of seed i.
 
     Optimization: skip half-planes that provably cannot intersect the
@@ -138,6 +138,12 @@ def voronoi_cell(i, seeds, poly, neighbors_idx=None, eps=1e-9, n_cut_limit=None)
     # 2*(oj - seedi)·p <= |oj|^2 - |seedi|^2
     oab = 2.0 * (other - seedi[None, :])
     oc = (seedi[None, :] ** 2 - other ** 2).sum(axis=-1)
+
+    if weights is not None:
+        d2 = d ** 2
+        other_weights = np.delete(weights, i)[order]
+        weighti = weights[i]
+        oc += np.clip(other_weights - weighti, -d2, d2)
 
     for dj, ab, c in zip(d, oab, oc):
         # If the perpendicular bisector is at distance d/2 from seed_i
@@ -369,10 +375,11 @@ def polygon_centroid_batch(polys):
 
     return np.column_stack([Cx, Cy])
 
-def voronoi_batch(seeds, rect):
+def voronoi_batch(seeds, rect, weights=None):
+    # weights : power = |x-p_i|^2 - w_i
     def _voronoi_process(args):
-        i, seeds, rect = args
-        poly = voronoi_cell(i, seeds, rect, None)
+        i, seeds, rect, weights = args
+        poly = voronoi_cell(i, seeds, rect, weights=weights)
         if poly is None or len(poly) < 3:
             return
         poly = simplify_poly(poly)
@@ -386,5 +393,5 @@ def voronoi_batch(seeds, rect):
             return
         return poly
 
-    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect) for i in range(len(seeds))]) if x is not None]
+    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect, weights) for i in range(len(seeds))]) if x is not None]
     return polygons
