@@ -1452,30 +1452,55 @@ def rampart_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
     polygons = voronoi_batch(seeds, rect)
     
     # foreground
-    for poly, c, phase in zip(voronoi_batch(centers, rect), centers, rng.uniform(0.0, 2 * np.pi, size=len(centers))):
-        P = poly - c
-        thetas = np.atan2(P[:, 1], P[:, 0])
-        radical = 1.0 - (1 + np.cos(thetas * 2 + phase)) / 2 * rng.uniform(0.2, 0.6)
-        polygons.append(c + P * radical[:, None])
+    fg_polygons = voronoi_batch(centers, rect)
+    n_fg_poly = len(fg_polygons)
+    lens = np.fromiter((len(p) for p in fg_polygons), dtype=np.int64)
+    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in fg_polygons], axis=0)  # (T, 2)
+    poly_id = np.repeat(np.arange(n_fg_poly), lens)
+
+    P -= centers[poly_id]
+
+    thetas = np.atan2(P[:, 1], P[:, 0])
+    phase = rng.uniform(0.0, 2 * np.pi, size=n_fg_poly)
+    amp = rng.uniform(0.2, 0.6, size=n_fg_poly)
+    radical = 1.0 - (1 + np.cos(thetas * 2 + phase[poly_id])) / 2 * amp[poly_id]
+    P *= radical[:, None]
+
+    P += centers[poly_id]
+
+    polygons.extend(np.split(P, np.cumsum(lens)[:-1]))
 
     return polygons
 
 
 def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                          bias_type):
-    seeds = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds // 4, img_small, rng, bias_type=bias_type)
+    seeds = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds // 9, img_small, rng, bias_type=bias_type)
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
 
     polygons = voronoi_batch(seeds, rect)
 
     def _clip(args):
-        poly, a, b, c1, c2 = args
-        out = []
-        for P in clip_polygon_halfplane_both(poly, a, b, c1):
-            for p in clip_polygon_halfplane_both(P, b, a, c2):
-                p = simplify_poly(p)
-                if len(p) >= 3:
-                    out.append(p)
+        poly, a, b, c1, c2, c3 = args
+        lo = np.min(poly, axis=0)
+        hi = np.max(poly, axis=0)
+        half_line_width = np.min(hi - lo) / 9
+        lines = [
+            (a, b, c1 + half_line_width),
+            (a, b, c1 - half_line_width),
+            (b, a, c2 + half_line_width),
+            (-b, a, c3 + half_line_width)
+        ]
+
+        out = [poly]
+        for a, b, c in lines:
+            new_out = []
+            for P in out:
+                for p in clip_polygon_halfplane_both(P, a, b, c):
+                    p = simplify_poly(p)
+                    if len(p) >= 3:
+                        new_out.append(p)
+            out = new_out
         return out
     
     thetas = rng.uniform(-1.0, 1.0, size=len(seeds)) * np.pi / 12
@@ -1484,9 +1509,10 @@ def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
     centroids = polygon_centroid_batch(polygons)
     oc1 = -(centroids[:, 0] * oa + centroids[:, 1] * ob)
     oc2 = -(centroids[:, 0] * ob + centroids[:, 1] * oa)
+    oc3 = -(centroids[:, 0] * -ob + centroids[:, 1] * oa)
 
     final_polygons = []
-    for x in thread_pool.map(_clip, zip(polygons, oa, ob, oc1, oc2)):
+    for x in thread_pool.map(_clip, zip(polygons, oa, ob, oc1, oc2, oc3)):
         final_polygons.extend(x)
 
     return final_polygons
