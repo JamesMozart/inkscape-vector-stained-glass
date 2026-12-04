@@ -999,7 +999,7 @@ def flowers_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
         sub_seeds = flower_seeds(centroid, poly, n_petals=n_petals, seeds_per_petal=seeds_per_petal)
         return voronoi_batch(sub_seeds, poly)
             
-    for x in thread_pool.map(_process_poly, list(zip(polygons, centroids, n_sub_seeds))):
+    for x in thread_pool.map(_process_poly, zip(polygons, centroids, n_sub_seeds)):
         final_polys.extend(x)
     return final_polys
 
@@ -1391,6 +1391,7 @@ def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
 
     polygons = voronoi_batch(seeds, rect)
+
     if output_shape == "rect":
         polygons = min_area_rect_axis_aligned_batch(polygons)
         side_x = polygons[:, 2, 0] - polygons[:, 0, 0]
@@ -1426,6 +1427,7 @@ def crystals_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds
 
     return voronoi_batch(seeds, rect)
 
+
 # awn cut
 def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                          bias_type):
@@ -1440,8 +1442,8 @@ def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
     dvalid = np.logical_and.reduce(d > nr[None, :], axis=-1)
     seeds = seeds[dvalid]
     # put centers on top to cover some bad small cell cuts
-    seeds = np.concatenate([seeds, centers])
-    weights = np.zeros(len(seeds))
+    full_seeds = np.concatenate([seeds, centers])
+    weights = np.zeros(len(full_seeds))
     weights[-len(centers):] = (nr * 0.9) ** 2
 
     def _process_inner(args):
@@ -1514,15 +1516,47 @@ def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
         return out
 
 
-    polygons = voronoi_batch(seeds, rect, weights=weights)
+    # background
+    polygons = voronoi_batch(full_seeds, rect)
     
-    big_polygons = polygons[-len(centers):]
-
-    polygons = polygons[:-len(centers)]
+    # forground awns
+    big_polygons = voronoi_batch(full_seeds, rect, selected_seeds_idx=np.arange(len(full_seeds) - len(centers), len(full_seeds)), weights=weights)
     for x in thread_pool.map(_process_inner, zip(big_polygons, centers)):
         polygons.extend(x)
 
     return polygons
+
+
+def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                         bias_type, output_shape=None, warp_polygons=False):
+    seeds = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds // 4, img_small, rng, bias_type=bias_type)
+    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+
+    polygons = voronoi_batch(seeds, rect)
+
+    def _clip(args):
+        poly, a, b, c1, c2 = args
+        out = []
+        for P in clip_polygon_halfplane_both(poly, a, b, c1):
+            for p in clip_polygon_halfplane_both(P, b, a, c2):
+                p = simplify_poly(p)
+                if len(p) >= 3:
+                    out.append(p)
+        return out
+    
+    thetas = rng.uniform(-1.0, 1.0, size=len(seeds)) * np.pi / 12
+    oa = np.sin(thetas)
+    ob = np.cos(thetas)
+    centroids = polygon_centroid_batch(polygons)
+    oc1 = -(centroids[:, 0] * oa + centroids[:, 1] * ob)
+    oc2 = -(centroids[:, 0] * ob + centroids[:, 1] * oa)
+
+    final_polygons = []
+    for x in thread_pool.map(_clip, zip(polygons, oa, ob, oc1, oc2)):
+        final_polygons.extend(x)
+
+    return final_polygons
+
 
 # ---------- Triangle-based per-cell sampling ----------
 
@@ -1584,7 +1618,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "voronoi", "triangles", "quads", "knife_cut",
                 "metro", "flowers", "flowers_soft", "river",
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
-                "pebbles", "pebbles_in_river", "awns"
+                "pebbles", "pebbles_in_river", "awns", "crusaders"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -1746,6 +1780,11 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             )
         elif cell_shape == "awns":
             polygons = awns_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
+            )
+        elif cell_shape == "crusaders":
+            polygons = crusaders_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
             )

@@ -111,10 +111,11 @@ def voronoi_cell(i, seeds, poly, neighbors_idx=None, eps=1e-9, n_cut_limit=None,
     seedi = seeds[i]
 
     # Candidate seeds
-    if neighbors_idx is not None:
-        other = seeds[neighbors_idx]
-    else:
-        other = np.delete(seeds, i, axis=0)
+    if neighbors_idx is None:
+        neighbors_idx = np.ones(len(seeds), dtype=bool)
+        neighbors_idx[i] = False
+        
+    other = seeds[neighbors_idx]
 
     if len(poly) < 3:
         return None
@@ -141,7 +142,7 @@ def voronoi_cell(i, seeds, poly, neighbors_idx=None, eps=1e-9, n_cut_limit=None,
 
     if weights is not None:
         d2 = d ** 2
-        other_weights = np.delete(weights, i)[order]
+        other_weights = weights[neighbors_idx][order]
         weighti = weights[i]
         oc += np.clip(other_weights - weighti, -d2, d2)
 
@@ -375,7 +376,7 @@ def polygon_centroid_batch(polys):
 
     return np.column_stack([Cx, Cy])
 
-def voronoi_batch(seeds, rect, weights=None):
+def voronoi_batch(seeds, rect, selected_seeds_idx=None, weights=None):
     # weights : power = |x-p_i|^2 - w_i
     def _voronoi_process(args):
         i, seeds, rect, weights = args
@@ -393,5 +394,8 @@ def voronoi_batch(seeds, rect, weights=None):
             return
         return poly
 
-    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect, weights) for i in range(len(seeds))]) if x is not None]
+    if selected_seeds_idx is None:
+        selected_seeds_idx = np.arange(len(seeds))
+    
+    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect, weights) for i in selected_seeds_idx]) if x is not None]
     return polygons
