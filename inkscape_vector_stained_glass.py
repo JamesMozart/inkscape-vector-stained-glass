@@ -11,94 +11,7 @@ from inkex.units import convert_unit
 
 from image_helper import pil_quantize_indices, same_color_components, component_representative_points_dt, simple_saliency, thread_pool
 from geometry_helper import clip_polygon_halfplane_both, clip_polygon_rect, solve_linear_abc, simplify_poly, snap_points_to_rect,\
-    dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch
-
-
-# ---------- Bowyer-Watson Delaunay triangulation (numpy only) ----------
-
-def delaunay_triangulate(points):
-    """Bowyer-Watson incremental Delaunay triangulation.
-
-    points : (N, 2) float array
-    returns: list of (i, j, k) index triples into points (counter-clockwise)
-    """
-    pts = np.asarray(points, dtype=np.float64)
-    n = len(pts)
-    if n < 3:
-        return []
-
-    # Super-triangle enclosing all points
-    min_xy = pts.min(axis=0)
-    max_xy = pts.max(axis=0)
-    center = (min_xy + max_xy) / 2.0
-    span = max(max_xy - min_xy) * 20.0 + 1e-6
-    st = np.array([
-        [center[0] - span, center[1] - span],
-        [center[0] + span, center[1] - span],
-        [center[0], center[1] + span],
-    ])
-    all_pts = np.vstack([pts, st])
-    n_all = len(all_pts)
-
-    def circumcircle(p1, p2, p3):
-        """Return (cx, cy, r2) of circumcircle. Degenerate -> r2 = -inf."""
-        ax, ay = p1
-        bx, by = p2
-        cx_, cy_ = p3
-        d = 2.0 * (ax * (by - cy_) + bx * (cy_ - ay) + cx_ * (ay - by))
-        if abs(d) < 1e-12:
-            return 0.0, 0.0, -np.inf
-        ux = ((ax * ax + ay * ay) * (by - cy_) +
-              (bx * bx + by * by) * (cy_ - ay) +
-              (cx_ * cx_ + cy_ * cy_) * (ay - by)) / d
-        uy = ((ax * ax + ay * ay) * (cx_ - bx) +
-              (bx * bx + by * by) * (ax - cx_) +
-              (cx_ * cx_ + cy_ * cy_) * (bx - ax)) / d
-        r2 = (ax - ux) ** 2 + (ay - uy) ** 2
-        return ux, uy, r2
-
-    # Start with super-triangle
-    tri = [(n, n + 1, n + 2)]
-    cc = [circumcircle(all_pts[n], all_pts[n + 1], all_pts[n + 2])]
-
-    for pi in range(n):
-        p = all_pts[pi]
-        bad = []
-        for ti, (ux, uy, r2) in enumerate(cc):
-            if r2 > 0 and (p[0] - ux) ** 2 + (p[1] - uy) ** 2 < r2 - 1e-9:
-                bad.append(ti)
-        if not bad:
-            continue
-
-        # Boundary edges of the cavity (edges appearing exactly once)
-        edge_count = {}
-        for ti in bad:
-            a, b, c = tri[ti]
-            for e in ((a, b), (b, c), (c, a)):
-                key = (min(e), max(e))
-                if key in edge_count:
-                    edge_count[key][1] += 1
-                else:
-                    edge_count[key] = [e, 1]
-        boundary = [v[0] for v in edge_count.values() if v[1] == 1]
-
-        # Remove bad triangles
-        for ti in sorted(bad, reverse=True):
-            tri.pop(ti)
-            cc.pop(ti)
-
-        # Re-triangulate cavity with new point
-        for (a, b) in boundary:
-            tri.append((a, b, pi))
-            cc.append(circumcircle(all_pts[a], all_pts[b], all_pts[pi]))
-
-    # Drop triangles touching super-triangle vertices
-    result = []
-    for (a, b, c) in tri:
-        if a >= n or b >= n or c >= n:
-            continue
-        result.append((a, b, c))
-    return result
+    dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch, delaunay_triangulate
 
 
 def _boundary_points(w, h, spacing):
@@ -1527,8 +1440,29 @@ def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
     return polygons
 
 
+# rampart cut
+def rampart_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                         bias_type):
+    centers = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds // 10, img_small, rng, bias_type=bias_type)
+    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+
+    seeds = grid_seeds(w, h, n_seeds)
+
+    # background
+    polygons = voronoi_batch(seeds, rect)
+    
+    # foreground
+    for poly, c, phase in zip(voronoi_batch(centers, rect), centers, rng.uniform(0.0, 2 * np.pi, size=len(centers))):
+        P = poly - c
+        thetas = np.atan2(P[:, 1], P[:, 0])
+        radical = 1.0 - (1 + np.cos(thetas * 2 + phase)) / 2 * rng.uniform(0.2, 0.6)
+        polygons.append(c + P * radical[:, None])
+
+    return polygons
+
+
 def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                         bias_type, output_shape=None, warp_polygons=False):
+                         bias_type):
     seeds = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds // 4, img_small, rng, bias_type=bias_type)
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
 
@@ -1618,7 +1552,8 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "voronoi", "triangles", "quads", "knife_cut",
                 "metro", "flowers", "flowers_soft", "river",
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
-                "pebbles", "pebbles_in_river", "awns", "crusaders"
+                "pebbles", "pebbles_in_river", "awns", "crusaders",
+                "rampart"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -1785,6 +1720,11 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             )
         elif cell_shape == "crusaders":
             polygons = crusaders_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
+            )
+        elif cell_shape == "rampart":
+            polygons = rampart_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
             )
