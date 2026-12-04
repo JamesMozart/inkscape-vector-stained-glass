@@ -21,6 +21,9 @@
         <option value="pebbles">Pebbles</option>
         <option value="pebbles_in_river">Pebbles in river</option>
         <option value="awns">Awns</option>
+        <option value="crusaders">Crusaders</option>
+        <option value="rampart">Rampart</option>
+        <option value="bubbles">Bubbles</option>
     </param>
     <param name="n_colors" type="int" min="4" max="32" gui-text="Palette colors">12</param>
     <param name="n_seeds" type="int" min="4" max="5000" gui-text="Number of seeds">600</param>

@@ -111,10 +111,11 @@ def voronoi_cell(i, seeds, poly, neighbors_idx=None, eps=1e-9, n_cut_limit=None,
     seedi = seeds[i]
 
     # Candidate seeds
-    if neighbors_idx is not None:
-        other = seeds[neighbors_idx]
-    else:
-        other = np.delete(seeds, i, axis=0)
+    if neighbors_idx is None:
+        neighbors_idx = np.ones(len(seeds), dtype=bool)
+        neighbors_idx[i] = False
+        
+    other = seeds[neighbors_idx]
 
     if len(poly) < 3:
         return None
@@ -141,7 +142,7 @@ def voronoi_cell(i, seeds, poly, neighbors_idx=None, eps=1e-9, n_cut_limit=None,
 
     if weights is not None:
         d2 = d ** 2
-        other_weights = np.delete(weights, i)[order]
+        other_weights = weights[neighbors_idx][order]
         weighti = weights[i]
         oc += np.clip(other_weights - weighti, -d2, d2)
 
@@ -375,7 +376,7 @@ def polygon_centroid_batch(polys):
 
     return np.column_stack([Cx, Cy])
 
-def voronoi_batch(seeds, rect, weights=None):
+def voronoi_batch(seeds, rect, selected_seeds_idx=None, weights=None):
     # weights : power = |x-p_i|^2 - w_i
     def _voronoi_process(args):
         i, seeds, rect, weights = args
@@ -393,5 +394,95 @@ def voronoi_batch(seeds, rect, weights=None):
             return
         return poly
 
-    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect, weights) for i in range(len(seeds))]) if x is not None]
+    if selected_seeds_idx is None:
+        selected_seeds_idx = np.arange(len(seeds))
+    
+    polygons = [x for x in thread_pool.map(_voronoi_process, [(i, seeds, rect, weights) for i in selected_seeds_idx]) if x is not None]
     return polygons
+
+
+# ---------- Bowyer-Watson Delaunay triangulation (numpy only) ----------
+
+def delaunay_triangulate(points):
+    """Bowyer-Watson incremental Delaunay triangulation.
+
+    points : (N, 2) float array
+    returns: list of (i, j, k) index triples into points (counter-clockwise)
+    """
+    pts = np.asarray(points, dtype=np.float64)
+    n = len(pts)
+    if n < 3:
+        return []
+
+    # Super-triangle enclosing all points
+    min_xy = pts.min(axis=0)
+    max_xy = pts.max(axis=0)
+    center = (min_xy + max_xy) / 2.0
+    span = max(max_xy - min_xy) * 20.0 + 1e-6
+    st = np.array([
+        [center[0] - span, center[1] - span],
+        [center[0] + span, center[1] - span],
+        [center[0], center[1] + span],
+    ])
+    all_pts = np.vstack([pts, st])
+    n_all = len(all_pts)
+
+    def circumcircle(p1, p2, p3):
+        """Return (cx, cy, r2) of circumcircle. Degenerate -> r2 = -inf."""
+        ax, ay = p1
+        bx, by = p2
+        cx_, cy_ = p3
+        d = 2.0 * (ax * (by - cy_) + bx * (cy_ - ay) + cx_ * (ay - by))
+        if abs(d) < 1e-12:
+            return 0.0, 0.0, -np.inf
+        ux = ((ax * ax + ay * ay) * (by - cy_) +
+              (bx * bx + by * by) * (cy_ - ay) +
+              (cx_ * cx_ + cy_ * cy_) * (ay - by)) / d
+        uy = ((ax * ax + ay * ay) * (cx_ - bx) +
+              (bx * bx + by * by) * (ax - cx_) +
+              (cx_ * cx_ + cy_ * cy_) * (bx - ax)) / d
+        r2 = (ax - ux) ** 2 + (ay - uy) ** 2
+        return ux, uy, r2
+
+    # Start with super-triangle
+    tri = [(n, n + 1, n + 2)]
+    cc = [circumcircle(all_pts[n], all_pts[n + 1], all_pts[n + 2])]
+
+    for pi in range(n):
+        p = all_pts[pi]
+        bad = []
+        for ti, (ux, uy, r2) in enumerate(cc):
+            if r2 > 0 and (p[0] - ux) ** 2 + (p[1] - uy) ** 2 < r2 - 1e-9:
+                bad.append(ti)
+        if not bad:
+            continue
+
+        # Boundary edges of the cavity (edges appearing exactly once)
+        edge_count = {}
+        for ti in bad:
+            a, b, c = tri[ti]
+            for e in ((a, b), (b, c), (c, a)):
+                key = (min(e), max(e))
+                if key in edge_count:
+                    edge_count[key][1] += 1
+                else:
+                    edge_count[key] = [e, 1]
+        boundary = [v[0] for v in edge_count.values() if v[1] == 1]
+
+        # Remove bad triangles
+        for ti in sorted(bad, reverse=True):
+            tri.pop(ti)
+            cc.pop(ti)
+
+        # Re-triangulate cavity with new point
+        for (a, b) in boundary:
+            tri.append((a, b, pi))
+            cc.append(circumcircle(all_pts[a], all_pts[b], all_pts[pi]))
+
+    # Drop triangles touching super-triangle vertices
+    result = []
+    for (a, b, c) in tri:
+        if a >= n or b >= n or c >= n:
+            continue
+        result.append((a, b, c))
+    return result

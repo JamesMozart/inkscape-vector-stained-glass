@@ -11,94 +11,7 @@ from inkex.units import convert_unit
 
 from image_helper import pil_quantize_indices, same_color_components, component_representative_points_dt, simple_saliency, thread_pool
 from geometry_helper import clip_polygon_halfplane_both, clip_polygon_rect, solve_linear_abc, simplify_poly, snap_points_to_rect,\
-    dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch
-
-
-# ---------- Bowyer-Watson Delaunay triangulation (numpy only) ----------
-
-def delaunay_triangulate(points):
-    """Bowyer-Watson incremental Delaunay triangulation.
-
-    points : (N, 2) float array
-    returns: list of (i, j, k) index triples into points (counter-clockwise)
-    """
-    pts = np.asarray(points, dtype=np.float64)
-    n = len(pts)
-    if n < 3:
-        return []
-
-    # Super-triangle enclosing all points
-    min_xy = pts.min(axis=0)
-    max_xy = pts.max(axis=0)
-    center = (min_xy + max_xy) / 2.0
-    span = max(max_xy - min_xy) * 20.0 + 1e-6
-    st = np.array([
-        [center[0] - span, center[1] - span],
-        [center[0] + span, center[1] - span],
-        [center[0], center[1] + span],
-    ])
-    all_pts = np.vstack([pts, st])
-    n_all = len(all_pts)
-
-    def circumcircle(p1, p2, p3):
-        """Return (cx, cy, r2) of circumcircle. Degenerate -> r2 = -inf."""
-        ax, ay = p1
-        bx, by = p2
-        cx_, cy_ = p3
-        d = 2.0 * (ax * (by - cy_) + bx * (cy_ - ay) + cx_ * (ay - by))
-        if abs(d) < 1e-12:
-            return 0.0, 0.0, -np.inf
-        ux = ((ax * ax + ay * ay) * (by - cy_) +
-              (bx * bx + by * by) * (cy_ - ay) +
-              (cx_ * cx_ + cy_ * cy_) * (ay - by)) / d
-        uy = ((ax * ax + ay * ay) * (cx_ - bx) +
-              (bx * bx + by * by) * (ax - cx_) +
-              (cx_ * cx_ + cy_ * cy_) * (bx - ax)) / d
-        r2 = (ax - ux) ** 2 + (ay - uy) ** 2
-        return ux, uy, r2
-
-    # Start with super-triangle
-    tri = [(n, n + 1, n + 2)]
-    cc = [circumcircle(all_pts[n], all_pts[n + 1], all_pts[n + 2])]
-
-    for pi in range(n):
-        p = all_pts[pi]
-        bad = []
-        for ti, (ux, uy, r2) in enumerate(cc):
-            if r2 > 0 and (p[0] - ux) ** 2 + (p[1] - uy) ** 2 < r2 - 1e-9:
-                bad.append(ti)
-        if not bad:
-            continue
-
-        # Boundary edges of the cavity (edges appearing exactly once)
-        edge_count = {}
-        for ti in bad:
-            a, b, c = tri[ti]
-            for e in ((a, b), (b, c), (c, a)):
-                key = (min(e), max(e))
-                if key in edge_count:
-                    edge_count[key][1] += 1
-                else:
-                    edge_count[key] = [e, 1]
-        boundary = [v[0] for v in edge_count.values() if v[1] == 1]
-
-        # Remove bad triangles
-        for ti in sorted(bad, reverse=True):
-            tri.pop(ti)
-            cc.pop(ti)
-
-        # Re-triangulate cavity with new point
-        for (a, b) in boundary:
-            tri.append((a, b, pi))
-            cc.append(circumcircle(all_pts[a], all_pts[b], all_pts[pi]))
-
-    # Drop triangles touching super-triangle vertices
-    result = []
-    for (a, b, c) in tri:
-        if a >= n or b >= n or c >= n:
-            continue
-        result.append((a, b, c))
-    return result
+    dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch, delaunay_triangulate
 
 
 def _boundary_points(w, h, spacing):
@@ -999,7 +912,7 @@ def flowers_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
         sub_seeds = flower_seeds(centroid, poly, n_petals=n_petals, seeds_per_petal=seeds_per_petal)
         return voronoi_batch(sub_seeds, poly)
             
-    for x in thread_pool.map(_process_poly, list(zip(polygons, centroids, n_sub_seeds))):
+    for x in thread_pool.map(_process_poly, zip(polygons, centroids, n_sub_seeds)):
         final_polys.extend(x)
     return final_polys
 
@@ -1391,6 +1304,7 @@ def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
 
     polygons = voronoi_batch(seeds, rect)
+
     if output_shape == "rect":
         polygons = min_area_rect_axis_aligned_batch(polygons)
         side_x = polygons[:, 2, 0] - polygons[:, 0, 0]
@@ -1426,6 +1340,7 @@ def crystals_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds
 
     return voronoi_batch(seeds, rect)
 
+
 # awn cut
 def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                          bias_type):
@@ -1440,8 +1355,8 @@ def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
     dvalid = np.logical_and.reduce(d > nr[None, :], axis=-1)
     seeds = seeds[dvalid]
     # put centers on top to cover some bad small cell cuts
-    seeds = np.concatenate([seeds, centers])
-    weights = np.zeros(len(seeds))
+    full_seeds = np.concatenate([seeds, centers])
+    weights = np.zeros(len(full_seeds))
     weights[-len(centers):] = (nr * 0.9) ** 2
 
     def _process_inner(args):
@@ -1514,15 +1429,201 @@ def awns_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
         return out
 
 
-    polygons = voronoi_batch(seeds, rect, weights=weights)
+    # background
+    polygons = voronoi_batch(full_seeds, rect)
     
-    big_polygons = polygons[-len(centers):]
-
-    polygons = polygons[:-len(centers)]
+    # forground awns
+    big_polygons = voronoi_batch(full_seeds, rect, selected_seeds_idx=np.arange(len(full_seeds) - len(centers), len(full_seeds)), weights=weights)
     for x in thread_pool.map(_process_inner, zip(big_polygons, centers)):
         polygons.extend(x)
 
     return polygons
+
+
+# rampart cut
+def rampart_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                         bias_type):
+    centers = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds // 10, img_small, rng, bias_type=bias_type)
+    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+
+    seeds = grid_seeds(w, h, n_seeds)
+
+    # background
+    polygons = voronoi_batch(seeds, rect)
+    
+    # foreground
+    fg_polygons = voronoi_batch(centers, rect)
+    n_fg_poly = len(fg_polygons)
+    lens = np.fromiter((len(p) for p in fg_polygons), dtype=np.int64)
+    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in fg_polygons], axis=0)  # (T, 2)
+    poly_id = np.repeat(np.arange(n_fg_poly), lens)
+
+    P -= centers[poly_id]
+
+    thetas = np.atan2(P[:, 1], P[:, 0])
+    phase = rng.uniform(0.0, 2 * np.pi, size=n_fg_poly)
+    amp = rng.uniform(0.2, 0.6, size=n_fg_poly)
+    radical = 1.0 - (1 + np.cos(thetas * 2 + phase[poly_id])) / 2 * amp[poly_id]
+    P *= radical[:, None]
+
+    P += centers[poly_id]
+
+    polygons.extend(np.split(P, np.cumsum(lens)[:-1]))
+
+    return polygons
+
+
+def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                         bias_type):
+    seeds = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds // 9, img_small, rng, bias_type=bias_type)
+    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+
+    polygons = voronoi_batch(seeds, rect)
+
+    def _clip(args):
+        poly, a, b, c1, c2, c3 = args
+        lo = np.min(poly, axis=0)
+        hi = np.max(poly, axis=0)
+        half_line_width = np.min(hi - lo) / 9
+        lines = [
+            (a, b, c1 + half_line_width),
+            (a, b, c1 - half_line_width),
+            (b, a, c2 + half_line_width),
+            (-b, a, c3 + half_line_width)
+        ]
+
+        out = [poly]
+        for a, b, c in lines:
+            new_out = []
+            for P in out:
+                for p in clip_polygon_halfplane_both(P, a, b, c):
+                    p = simplify_poly(p)
+                    if len(p) >= 3:
+                        new_out.append(p)
+            out = new_out
+        return out
+    
+    thetas = rng.uniform(-1.0, 1.0, size=len(seeds)) * np.pi / 12
+    oa = np.sin(thetas)
+    ob = np.cos(thetas)
+    centroids = polygon_centroid_batch(polygons)
+    oc1 = -(centroids[:, 0] * oa + centroids[:, 1] * ob)
+    oc2 = -(centroids[:, 0] * ob + centroids[:, 1] * oa)
+    oc3 = -(centroids[:, 0] * -ob + centroids[:, 1] * oa)
+
+    final_polygons = []
+    for x in thread_pool.map(_clip, zip(polygons, oa, ob, oc1, oc2, oc3)):
+        final_polygons.extend(x)
+
+    return final_polygons
+
+
+def bubbles_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                      bias_type):
+    """Sequential circle-growth ("bubble") partition.
+
+    Simulation rules:
+      * Each step, one new zero-radius circle (seed point) is placed in an
+        uncovered area (not inside any existing circle).
+      * Every existing circle grows by a small radius increment ``dr``.
+      * The process stops once the whole rectangle is covered.
+
+    Output: one regular 12-gon per circle, centered at its seed, with radius
+    equal to its final growth radius ``(T_final - birth_step) * dr``.
+    No Voronoi clipping is applied (as requested).
+    """
+    n_target = max(int(n_seeds), 1)
+
+    # --- coverage-tracking raster ---
+    res = int(np.sqrt(n_target * 12))
+    res = min(256, max(64, res))
+    aspect = w / max(h, 1e-6)
+    if aspect >= 1.0:
+        gw = res
+        gh = max(2, int(round(res / aspect)))
+    else:
+        gh = res
+        gw = max(2, int(round(res * aspect)))
+    cw = w / gw
+    ch = h / gh
+    gx = (np.arange(gw) + 0.5) * cw
+    gy = (np.arange(gh) + 0.5) * ch
+    GX, GY = np.meshgrid(gx, gy)
+
+    # --- growth increment per step ---
+    arrival = np.full((gh, gw), np.inf, dtype=np.float64)
+    seeds = []
+    birth_times = []
+
+    max_steps = max(n_target * 2, 64)
+    max_seeds = max(n_target * 2, 64)
+
+    steps = np.linspace(0.0, 1.0, max_steps)
+    factors = (1.0 - steps) ** 1.0 * 2.0
+    dr0 = 2.0 * np.sqrt(w * h / n_target / np.pi) / factors.sum() * factors[0]
+    dr_seq = dr0 * factors
+    R = np.concatenate([[0.0], np.cumsum(dr_seq)])
+
+    def add_seed(c, t):
+        d = np.hypot(GX - c[0], GY - c[1])
+        target = R[t] + d
+        arrival_new = np.searchsorted(R, target, side='left').astype(np.float64)
+        arrival_new[arrival_new > max_steps] = np.inf
+        np.minimum(arrival, arrival_new, out=arrival)
+        seeds.append(np.asarray(c, dtype=np.float64))
+        birth_times.append(t)
+
+    # --- initial seed(s): all born at step 0 ---
+    if manual_seeds is not None and len(manual_seeds) > 0:
+        init = np.asarray(manual_seeds, dtype=np.float64)
+        init = np.clip(init, (0.0, 0.0), (w, h))
+    else:
+        init = generate_seeds(w, h, 1, img_small, rng, bias_type)
+
+    for c in init:
+        add_seed(c, 0)
+    t = 1
+
+    # --- simulate growth until fully covered ---
+    weights = _seed_weights(img_small, rng, bias_type)
+    while t < max_steps and len(seeds) < max_seeds:
+        if arrival.max() <= t:
+            break
+        uncovered = arrival > t
+        uy, ux = np.nonzero(uncovered)
+        if len(uy) == 0:
+            break
+        if weights is not None:
+            prob = weights[uy, ux]
+            prob = prob / prob.sum()
+            k = int(rng.choice(len(uy), p=prob))
+        else:
+            k = int(rng.integers(len(uy)))
+        cx = (ux[k] + rng.uniform(0.2, 0.8)) * cw
+        cy = (uy[k] + rng.uniform(0.2, 0.8)) * ch
+        c = np.array([np.clip(cx, 0.0, w), np.clip(cy, 0.0, h)])
+        add_seed(c, t)
+        t += 1
+
+    T_final = t
+
+    # --- output one regular 12-gon per circle ---
+    n_sides = 12
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_sides, endpoint=False)
+    cos_t = np.cos(thetas)
+    sin_t = np.sin(thetas)
+
+    r = R[T_final] - R[np.asarray(birth_times)]
+    good = r > 0
+
+    seeds = np.asarray(seeds)[good]
+    r = r[good]
+    r_visual = r / math.cos(math.pi / n_sides)
+
+    polygons = seeds[:, None, :] + r_visual[:, None, None] * np.column_stack([cos_t, sin_t])[None, :, :]
+
+    return polygons
+
 
 # ---------- Triangle-based per-cell sampling ----------
 
@@ -1584,7 +1685,8 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "voronoi", "triangles", "quads", "knife_cut",
                 "metro", "flowers", "flowers_soft", "river",
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
-                "pebbles", "pebbles_in_river", "awns"
+                "pebbles", "pebbles_in_river", "awns", "crusaders",
+                "rampart", "bubbles"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -1746,6 +1848,21 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             )
         elif cell_shape == "awns":
             polygons = awns_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
+            )
+        elif cell_shape == "crusaders":
+            polygons = crusaders_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
+            )
+        elif cell_shape == "rampart":
+            polygons = rampart_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
+            )
+        elif cell_shape == "bubbles":
+            polygons = bubbles_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
             )
