@@ -1518,6 +1518,113 @@ def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
     return final_polygons
 
 
+def bubbles_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                      bias_type):
+    """Sequential circle-growth ("bubble") partition.
+
+    Simulation rules:
+      * Each step, one new zero-radius circle (seed point) is placed in an
+        uncovered area (not inside any existing circle).
+      * Every existing circle grows by a small radius increment ``dr``.
+      * The process stops once the whole rectangle is covered.
+
+    Output: one regular 12-gon per circle, centered at its seed, with radius
+    equal to its final growth radius ``(T_final - birth_step) * dr``.
+    No Voronoi clipping is applied (as requested).
+    """
+    n_target = max(int(n_seeds), 1)
+
+    # --- coverage-tracking raster ---
+    res = int(np.sqrt(n_target * 12))
+    res = min(256, max(64, res))
+    aspect = w / max(h, 1e-6)
+    if aspect >= 1.0:
+        gw = res
+        gh = max(2, int(round(res / aspect)))
+    else:
+        gh = res
+        gw = max(2, int(round(res * aspect)))
+    cw = w / gw
+    ch = h / gh
+    gx = (np.arange(gw) + 0.5) * cw
+    gy = (np.arange(gh) + 0.5) * ch
+    GX, GY = np.meshgrid(gx, gy)
+
+    # --- growth increment per step ---
+    arrival = np.full((gh, gw), np.inf, dtype=np.float64)
+    seeds = []
+    birth_times = []
+
+    max_steps = max(n_target * 2, 64)
+    max_seeds = max(n_target * 2, 64)
+
+    steps = np.linspace(0.0, 1.0, max_steps)
+    factors = (1.0 - steps) ** 1.0 * 2.0
+    dr0 = 2.0 * np.sqrt(w * h / n_target / np.pi) / factors.sum() * factors[0]
+    dr_seq = dr0 * factors
+    R = np.concatenate([[0.0], np.cumsum(dr_seq)])
+
+    def add_seed(c, t):
+        d = np.hypot(GX - c[0], GY - c[1])
+        target = R[t] + d
+        arrival_new = np.searchsorted(R, target, side='left').astype(np.float64)
+        arrival_new[arrival_new > max_steps] = np.inf
+        np.minimum(arrival, arrival_new, out=arrival)
+        seeds.append(np.asarray(c, dtype=np.float64))
+        birth_times.append(t)
+
+    # --- initial seed(s): all born at step 0 ---
+    if manual_seeds is not None and len(manual_seeds) > 0:
+        init = np.asarray(manual_seeds, dtype=np.float64)
+        init = np.clip(init, (0.0, 0.0), (w, h))
+    else:
+        init = generate_seeds(w, h, 1, img_small, rng, bias_type)
+
+    for c in init:
+        add_seed(c, 0)
+    t = 1
+
+    # --- simulate growth until fully covered ---
+    weights = _seed_weights(img_small, rng, bias_type)
+    while t < max_steps and len(seeds) < max_seeds:
+        if arrival.max() <= t:
+            break
+        uncovered = arrival > t
+        uy, ux = np.nonzero(uncovered)
+        if len(uy) == 0:
+            break
+        if weights is not None:
+            prob = weights[uy, ux]
+            prob = prob / prob.sum()
+            k = int(rng.choice(len(uy), p=prob))
+        else:
+            k = int(rng.integers(len(uy)))
+        cx = (ux[k] + rng.uniform(0.2, 0.8)) * cw
+        cy = (uy[k] + rng.uniform(0.2, 0.8)) * ch
+        c = np.array([np.clip(cx, 0.0, w), np.clip(cy, 0.0, h)])
+        add_seed(c, t)
+        t += 1
+
+    T_final = t
+
+    # --- output one regular 12-gon per circle ---
+    n_sides = 12
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_sides, endpoint=False)
+    cos_t = np.cos(thetas)
+    sin_t = np.sin(thetas)
+
+    r = R[T_final] - R[np.asarray(birth_times)]
+    good = r > 0
+
+    seeds = np.asarray(seeds)[good]
+    r = r[good]
+    r_visual = r / math.cos(math.pi / n_sides)
+
+    polygons = seeds[:, None, :] + r_visual[:, None, None] * np.column_stack([cos_t, sin_t])[None, :, :]
+
+    return polygons
+
+
 # ---------- Triangle-based per-cell sampling ----------
 
 def dominant_palette_index_for_polygons(polygons, pal_indices, n_palette, w, h):
@@ -1579,7 +1686,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "metro", "flowers", "flowers_soft", "river",
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
                 "pebbles", "pebbles_in_river", "awns", "crusaders",
-                "rampart"
+                "rampart", "bubbles"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -1751,6 +1858,11 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             )
         elif cell_shape == "rampart":
             polygons = rampart_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
+            )
+        elif cell_shape == "bubbles":
+            polygons = bubbles_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
             )
