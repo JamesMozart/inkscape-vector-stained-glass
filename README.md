@@ -56,6 +56,7 @@ fully editable.
   - `crusaders` — bold cross-shaped cuts that split the canvas into strong geometric panes
   - `rampart` — fortress-like concentric bands and notched edges around selected centers
   - `bubbles` — soap-bubble style: circles grow step by step from seed points, packing the canvas with round, softly overlapping panes
+  - `folding_fans` — sector-shaped cells grow outward from seed points, each sector split into thin radial ribs so the result looks like an opened folding fan
 - Optional seed biasing:
   - `none` — uniform Poisson-disk sampling
   - `edges` — seeds concentrated on strong image edges

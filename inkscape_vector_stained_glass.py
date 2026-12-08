@@ -26,16 +26,15 @@ def _boundary_points(w, h, spacing):
     xs = lin(0.0, w)
     ys = lin(0.0, h)
 
-    pts = []
-    # Bottom edge y=0, top edge y=h
-    for x in xs:
-        pts.append((x, 0.0))
-        pts.append((x, h))
-    # Left edge x=0, right edge x=w (corners will be duplicated, deduplicated later)
-    for y in ys:
-        pts.append((0.0, y))
-        pts.append((w, y))
-    return np.array(pts, dtype=np.float64)
+    pts = np.concatenate([
+        # Bottom edge y=0, top edge y=h
+        np.column_stack([xs, np.zeros_like(xs)]),
+        np.column_stack([xs, np.full_like(xs, h)]),
+        # Left edge x=0, right edge x=w (corners will be duplicated, deduplicated later)
+        np.column_stack([np.zeros_like(ys), ys]),
+        np.column_stack([np.full_like(ys, w), ys])
+    ])
+    return pts
 
 def triangle_cells(w, h, pts, snap_ratio=0.6, boundary_spacing=None):
     """Generate triangle cells covering [0,w]x[0,h].
@@ -211,18 +210,6 @@ def _edge_map(gray):
     e = gx + gy
     mx = e.max()
     return e / mx if mx > 0 else e
-
-
-# ---------- A3: dominant palette index per cell (bincount + argmax) ----------
-
-def dominant_palette_index(region_labels, pal_indices, n_cells, n_palette):
-    """For each cell, the most frequent palette index (ties -> smallest index)."""
-    flat_cell = region_labels.ravel().astype(np.int64)
-    flat_pal = pal_indices.ravel().astype(np.int64)
-    combined = flat_cell * n_palette + flat_pal
-    hist = np.bincount(combined, minlength=n_cells * n_palette)
-    hist = hist.reshape(n_cells, n_palette)
-    return hist.argmax(axis=1).astype(np.int32)
 
 
 # ---------- Metro tile cut ----------
@@ -1518,21 +1505,84 @@ def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
     return final_polygons
 
 
-def bubbles_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                      bias_type):
-    """Sequential circle-growth ("bubble") partition.
+# bubble and fan cut
+def _make_ribs(seed, r_vis, th0, sw, rib_step, rib_thickness_deg, r_inner=0.0):
+    """Vectorized rib builder.
 
-    Simulation rules:
-      * Each step, one new zero-radius circle (seed point) is placed in an
-        uncovered area (not inside any existing circle).
-      * Every existing circle grows by a small radius increment ``dr``.
-      * The process stops once the whole rectangle is covered.
+    Returns a list of (3,2) triangles, one per angular slice of ~rib_step
+    over [th0, th0+sw]. Slices are re-normalized so they tile the sector
+    exactly (no gap/overlap at the edges).
 
-    Output: one regular 12-gon per circle, centered at its seed, with radius
-    equal to its final growth radius ``(T_final - birth_step) * dr``.
-    No Voronoi clipping is applied (as requested).
+    If rib_thickness_deg > 0, each slice is narrowed to that angular width
+    around the slice midpoint (still returned as a triangle).
     """
-    n_target = max(int(n_seeds), 1)
+    n_full = max(1, int(round(sw / rib_step)))
+    step = sw / n_full
+
+    # Angular slice edges: shape (n_full+1,)
+    edges = th0 + step * np.arange(n_full + 1)
+
+    if rib_thickness_deg <= 1e-12:
+        a0 = edges[:-1]                       # (n_full,)
+        a1 = edges[1:]                        # (n_full,)
+    else:
+        half = math.radians(rib_thickness_deg) / 2.0
+        mid = 0.5 * (edges[:-1] + edges[1:])  # (n_full,)
+        a0 = np.clip(mid - half, th0, th0 + sw)
+        a1 = np.clip(mid + half, th0, th0 + sw)
+        keep = a1 > a0
+        a0 = a0[keep]
+        a1 = a1[keep]
+        if a0.size == 0:
+            return []
+
+    # Arc points: (n_full, 2) each
+    p0 = seed[None,:] + r_vis * np.column_stack([np.cos(a0), np.sin(a0)])
+    p1 = seed[None,:] + r_vis * np.column_stack([np.cos(a1), np.sin(a1)])
+
+    # Stack into (n_full, 3, 2) triangles: [apex, p0, p1]
+    if r_inner == 0.0:
+        tris = np.empty((a0.size, 3, 2))
+        tris[:, 0, :] = seed
+        tris[:, 1, :] = p0
+        tris[:, 2, :] = p1
+    else:
+        tris = np.empty((a0.size, 4, 2))
+        p2 = seed[None,:] + r_inner * np.column_stack([np.cos(a1), np.sin(a1)])
+        p3 = seed[None,:] + r_inner * np.column_stack([np.cos(a0), np.sin(a0)])
+        tris[:, 0, :] = p0
+        tris[:, 1, :] = p1
+        tris[:, 2, :] = p2
+        tris[:, 3, :] = p3
+    return tris
+
+def fans_cut_cells(
+        img_small, pal_indices, n_palette, palette, w, h,
+        n_seeds, manual_seeds, rng, bias_type,
+        sector_sweep=2 * np.pi,
+        output_mode="sector",       # "sector" | "fan"
+        split_fan_face=False,
+        rib_step_deg=15.0,          # one rib per ~30°
+        rib_thickness=0.0):         # optional: give ribs a small thickness
+    """Sequential sector-growth partition with optional folding-fan output.
+
+    output_mode:
+      "sector" -> list of polygons (one per seed)  [backward compatible]
+      "fan"    -> list of dicts, one per seed:
+                  {"face": (n_arc+2,2) polygon,
+                   "ribs": list of (3,2) triangles,
+                   "center", "theta0", "sweep", "radius"}
+
+    rib_step_deg   : angular spacing between ribs, default 30°.
+    rib_thickness  : if > 0, ribs are drawn as thin quads of this angular
+                     width (in degrees) instead of zero-width triangles.
+    """
+    rib_step = math.radians(rib_step_deg)
+    n_poly_per_seed = 1
+    if output_mode == "fan":
+        n_poly_per_seed += sector_sweep / rib_step
+        
+    n_target = max(int(n_seeds / n_poly_per_seed), 1)
 
     # --- coverage-tracking raster ---
     res = int(np.sqrt(n_target * 12))
@@ -1552,26 +1602,58 @@ def bubbles_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
 
     # --- growth increment per step ---
     arrival = np.full((gh, gw), np.inf, dtype=np.float64)
-    seeds = []
-    birth_times = []
 
     max_steps = max(n_target * 2, 64)
     max_seeds = max(n_target * 2, 64)
 
+    l_seeds = 0
+    seeds = np.zeros((max_seeds, 2), dtype=np.float64)
+    birth_times = np.zeros(max_seeds, dtype=np.int32)
+
     steps = np.linspace(0.0, 1.0, max_steps)
-    factors = (1.0 - steps) ** 1.0 * 2.0
-    dr0 = 2.0 * np.sqrt(w * h / n_target / np.pi) / factors.sum() * factors[0]
-    dr_seq = dr0 * factors
+    factors = steps if output_mode == "fan" else np.pow(10.0, -steps)
+    overlap_times = 4.0
+    dr_unit = overlap_times * np.sqrt((w * h / n_target) * (2.0 * np.pi / sector_sweep) / np.pi) / factors[:n_target].sum()
+    dr_seq = dr_unit * factors
     R = np.concatenate([[0.0], np.cumsum(dr_seq)])
 
-    def add_seed(c, t):
-        d = np.hypot(GX - c[0], GY - c[1])
-        target = R[t] + d
-        arrival_new = np.searchsorted(R, target, side='left').astype(np.float64)
-        arrival_new[arrival_new > max_steps] = np.inf
+    if sector_sweep >= 2.0 * np.pi - 1e-9:
+        angles = np.zeros(max_seeds)
+        sweeps = np.full(max_seeds, 2.0 * np.pi)
+    else:
+        angle_step_sign = rng.choice([-1.0, 1.0])
+        base_angle0 = rng.uniform(0.0, 2.0 * np.pi)
+        # golden-angle spacing
+        angles = (base_angle0
+                  + (angle_step_sign * np.arange(max_seeds) * 2.399963229728653)
+                  + rng.uniform(-0.15, 0.15) * sector_sweep) % 2.0 * np.pi
+        sweeps = sector_sweep * (1.0 + rng.uniform(-0.25, 0.25, size=max_seeds))
+
+    # th0, sw
+    seed_angels = np.column_stack([angles, sweeps])
+
+    def add_seed(c, t, theta0, sweep):
+        nonlocal l_seeds
+
+        # Sector coverage mask: distance ≤ current radius AND direction within [theta0, theta0+sweep].
+        dx = GX - c[0]
+        dy = GY - c[1]
+        dist = np.hypot(dx, dy)
+        Rt = R[t:] - R[t]
+        arrival_new = np.searchsorted(Rt, dist, side='left').astype(np.float64)
+        arrival_new += t
+        if sweep <= 2.0 * np.pi - 1e-9:
+            ang = (np.arctan2(dy, dx) - theta0) % (2.0 * np.pi)
+            arrival_new[ang > sweep] = np.inf
         np.minimum(arrival, arrival_new, out=arrival)
-        seeds.append(np.asarray(c, dtype=np.float64))
-        birth_times.append(t)
+
+        # limit the number of final output
+        # if len(seeds) > n_target:
+        #     return
+        
+        seeds[l_seeds] = c
+        birth_times[l_seeds] = t
+        l_seeds += 1
 
     # --- initial seed(s): all born at step 0 ---
     if manual_seeds is not None and len(manual_seeds) > 0:
@@ -1581,12 +1663,13 @@ def bubbles_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
         init = generate_seeds(w, h, 1, img_small, rng, bias_type)
 
     for c in init:
-        add_seed(c, 0)
+        th0, sw = seed_angels[l_seeds - 1]
+        add_seed(c, 0, th0, sw)
     t = 1
 
     # --- simulate growth until fully covered ---
     weights = _seed_weights(img_small, rng, bias_type)
-    while t < max_steps and len(seeds) < max_seeds:
+    while t < max_steps and l_seeds < max_seeds:
         if arrival.max() <= t:
             break
         uncovered = arrival > t
@@ -1601,29 +1684,76 @@ def bubbles_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
             k = int(rng.integers(len(uy)))
         cx = (ux[k] + rng.uniform(0.2, 0.8)) * cw
         cy = (uy[k] + rng.uniform(0.2, 0.8)) * ch
-        c = np.array([np.clip(cx, 0.0, w), np.clip(cy, 0.0, h)])
-        add_seed(c, t)
+        c = np.clip((cx, cy), (0.0, 0.0), (w, h))
+        th0, sw = seed_angels[l_seeds - 1]
+        add_seed(c, t, th0, sw)
         t += 1
 
     T_final = t
 
-    # --- output one regular 12-gon per circle ---
-    n_sides = 12
-    thetas = np.linspace(0.0, 2.0 * np.pi, n_sides, endpoint=False)
-    cos_t = np.cos(thetas)
-    sin_t = np.sin(thetas)
+    # --- output one polygon per sector ---
+    seeds = seeds[:l_seeds]
+    seed_angels = seed_angels[:l_seeds]
+    birth_times = birth_times[:l_seeds]
+    r = R[T_final] - R[birth_times]
 
-    r = R[T_final] - R[np.asarray(birth_times)]
     good = r > 0
 
-    seeds = np.asarray(seeds)[good]
+    seed_angels = seed_angels[good]
+    seeds = seeds[good]
     r = r[good]
-    r_visual = r / math.cos(math.pi / n_sides)
 
-    polygons = seeds[:, None, :] + r_visual[:, None, None] * np.column_stack([cos_t, sin_t])[None, :, :]
+    # make fans near center or conner in front, by layers
+    if output_mode == "fan":
+        # is_small = np.where(birth_times > T_final // 3 * 2, 1.0, 0.0)
+        thetas = seed_angels[:,0] + seed_angels[:,1] / 2
+        order = np.argsort(-np.sum((seeds / (w, h) - 0.5) ** 2, axis=-1))
+        seed_angels = seed_angels[order]
+        seeds = seeds[order]
+        r = r[order]
+
+    polygons = []
+
+    for seed, rr, (th0, sw) in zip(seeds, r, seed_angels):
+        n_arc = max(1, int(round(sw / rib_step)))
+        if sw >= 2.0 * np.pi - 1e-9:
+            # Full circle: regular n_arc-gon
+            thetas = np.linspace(0.0, 2.0 * np.pi, n_arc, endpoint=False)
+            r_vis = rr / math.cos(math.pi / n_arc)
+            pts = np.column_stack([np.cos(thetas), np.sin(thetas)]) * r_vis
+            face = pts + seed
+
+            if output_mode == "fan" and rr > dr_unit:
+                # Circle has no natural sector; treat as sweep=2π, ribs every 30°
+                ribs = _make_ribs(cx, cy, r_vis / 2, 0.0, 2.0 * np.pi,
+                                  rib_step, rib_thickness)
+                polygons.append(face)
+                polygons.extend(ribs)
+            else:
+                polygons.append(face)
+        else:
+            # Sector: center + n_arc arc points
+            thetas = np.linspace(th0, th0 + sw, n_arc + 1)
+            half_step = sw / (2.0 * n_arc)
+            r_vis = rr / max(math.cos(half_step), 1e-6)
+            arc = np.column_stack([np.cos(thetas), np.sin(thetas)]) * r_vis
+
+            if output_mode == "fan" and rr > dr_unit:
+                if split_fan_face:
+                    ribs = _make_ribs(seed, r_vis, th0, sw,
+                                    rib_step * 2, rib_thickness, r_inner=r_vis / 2)
+                    polygons.extend(ribs)
+                else:
+                    face = np.vstack([arc / 2.1 + seed, arc[::-1] + seed])
+                    polygons.append(face)
+                ribs = _make_ribs(seed, r_vis / 2, th0, sw,
+                                  rib_step, rib_thickness)
+                polygons.extend(ribs)
+            else:
+                face = np.vstack([seed, arc + seed])
+                polygons.append(face)
 
     return polygons
-
 
 # ---------- Triangle-based per-cell sampling ----------
 
@@ -1686,7 +1816,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "metro", "flowers", "flowers_soft", "river",
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
                 "pebbles", "pebbles_in_river", "awns", "crusaders",
-                "rampart", "bubbles"
+                "rampart", "bubbles", "folding_fans", "folding_fans2"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -1862,9 +1992,24 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 bias_type=self.options.bias_type
             )
         elif cell_shape == "bubbles":
-            polygons = bubbles_cut_cells(
+            polygons = fans_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
+            )
+        elif cell_shape == "folding_fans":
+            polygons = fans_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type,
+                sector_sweep=np.pi * 0.75,
+                output_mode="fan"
+            )
+        elif cell_shape == "folding_fans2":
+            polygons = fans_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type,
+                sector_sweep=np.pi * 0.75,
+                split_fan_face=True,
+                output_mode="fan"
             )
         else:
             polygons = voronoi_cut_cells(
