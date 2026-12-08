@@ -51,6 +51,12 @@ fully editable.
   canvas is filled with stacked rectangular
   "posters" of varying sizes and aspect ratios, like pasted flyers on a
   wall.
+  - `pebbles` — smooth, rounded pebble-like cells with soft, organic outlines
+  - `awns` — spiky ear-like bursts radiating from focal points, with fine pointed tips
+  - `crusaders` — bold cross-shaped cuts that split the canvas into strong geometric panes
+  - `rampart` — fortress-like concentric bands and notched edges around selected centers
+  - `bubbles` — soap-bubble style: circles grow step by step from seed points, packing the canvas with round, softly overlapping panes
+  - `folding_fans` — sector-shaped cells grow outward from seed points, each sector split into thin radial ribs so the result looks like an opened folding fan
 - Optional seed biasing:
   - `none` — uniform Poisson-disk sampling
   - `edges` — seeds concentrated on strong image edges
