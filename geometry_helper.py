@@ -486,3 +486,77 @@ def delaunay_triangulate(points):
             continue
         result.append((a, b, c))
     return result
+
+
+def grid_mask_to_polygon(gx, gy):
+    xmin = np.min(gx)
+    ymin = np.min(gy)
+    # +2 for pad zeros around, +1 for border on both side
+    gw = np.max(gx) - xmin + 3
+    gh = np.max(gy) - ymin + 3
+    grid_mask = np.zeros((gh, gw), dtype=np.int32)
+    grid_mask[gy - ymin + 1, gx - xmin + 1] = 1
+    def cid(cx, cy):
+        return cy * gw + cx
+    
+    edge_map = {}
+
+    left_right = np.diff(grid_mask, axis=0)
+    gy, gx  = np.nonzero(left_right)
+    for y, x in zip(gy, gx):
+        v = left_right[y, x]
+        if v > 0:
+            edge_map[cid(x - 1, y)] = cid(x, y)
+        else:
+            edge_map[cid(x, y)] = cid(x - 1, y)
+
+    up_down = np.diff(grid_mask, axis=1)
+    gy, gx = np.nonzero(up_down)
+    for y, x in zip(gy, gx):
+        v = up_down[y, x]
+        if v < 0:
+            edge_map[cid(x, y - 1)] = cid(x, y)
+        else:
+            edge_map[cid(x, y)] = cid(x, y - 1)
+
+    start = cid(gx[0], gy[0])
+    cur = edge_map[start]
+
+    polygon = [start]
+
+    while cur in edge_map and cur not in polygon:
+        polygon.append(cur)
+        cur = edge_map[cur]
+
+    polygon = np.asarray(polygon)
+    return np.column_stack([polygon % gw + xmin, polygon // gw + ymin])
+
+
+class UnionFind:
+    """Disjoint-set with path compression + union by size."""
+    def __init__(self, n):
+        self.parent = np.arange(n)
+
+    def find(self, x):
+        root = x
+        while self.parent[root] != root:
+            root = self.parent[root]
+        return root
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return False
+        if rb < ra:
+            ra, rb = rb, ra
+        self.parent[self.parent == rb] = ra
+        return True
+
+    def connected(self, a, b):
+        return self.find(a) == self.find(b)
+
+    def components(self):
+        roots = np.unique(self.parent)
+    
+        for root in roots:
+            yield np.nonzero(self.parent == root)[0]
