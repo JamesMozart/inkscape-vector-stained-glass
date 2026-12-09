@@ -1947,7 +1947,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "metro", "flowers", "flowers_soft", "river",
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
                 "pebbles", "pebbles_in_river", "awns", "crusaders",
-                "rampart", "bubbles", "folding_fans", "folding_fans2"
+                "rampart", "bubbles", "folding_fans", "folding_fans2", "maze"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -2142,8 +2142,13 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 split_fan_face=True,
                 output_mode="fan"
             )
-        else:
+        elif cell_shape == "maze":
             polygons = maze_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
+            )
+        else:
+            polygons = voronoi_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
             )
