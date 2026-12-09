@@ -57,6 +57,10 @@ fully editable.
   - `rampart` — fortress-like concentric bands and notched edges around selected centers
   - `bubbles` — soap-bubble style: circles grow step by step from seed points, packing the canvas with round, softly overlapping panes
   - `folding_fans` — sector-shaped cells grow outward from seed points, each sector split into thin radial ribs so the result looks like an opened folding fan
+  - `maze` — a grid of cells is built with walls between every
+  pair of neighbours; walls are then randomly knocked down only when the two
+  cells are not yet connected, so the maze stays acyclic and
+  fully connected. Remaining walls are drawn as thin rectangular panes.
 - Optional seed biasing:
   - `none` — uniform Poisson-disk sampling
   - `edges` — seeds concentrated on strong image edges

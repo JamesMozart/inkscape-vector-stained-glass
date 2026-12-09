@@ -11,7 +11,8 @@ from inkex.units import convert_unit
 
 from image_helper import pil_quantize_indices, same_color_components, component_representative_points_dt, simple_saliency, thread_pool
 from geometry_helper import clip_polygon_halfplane_both, clip_polygon_rect, solve_linear_abc, simplify_poly, snap_points_to_rect,\
-    dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch, delaunay_triangulate
+    dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch, delaunay_triangulate,\
+    grid_mask_to_polygon, UnionFind
 
 
 def _boundary_points(w, h, spacing):
@@ -1755,6 +1756,136 @@ def fans_cut_cells(
 
     return polygons
 
+# ---------- maze cut ----------
+def maze_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                   bias_type, wall_thickness_ratio=0.5, break_ratio=0.35):
+    """Fake-maze partition -> connected components as polygons.
+
+    Strategy:
+      1. Build a low-res grid (gw, gh) from n_seeds.
+      2. Every adjacent cell pair starts with a wall between them.
+      3. Randomly knock walls down: a wall may only be removed if its two
+         cells are in different connected components (union-find). Walls
+         between already-connected cells are never removed -> no cycles.
+      4. Group cells by connected component and emit each component's
+         outline as one polygon (union of its grid cells).
+    """
+    w = float(w)
+    h = float(h)
+    if w < 2 or h < 2 or n_seeds < 1:
+        return []
+
+    # ---- 1. Low-res grid from aspect ratio and n_seeds ----
+    aspect = w / max(h, 1e-6)
+    gw = max(2, int(round(math.sqrt(n_seeds * aspect))))
+    gh = max(2, int(round(n_seeds / gw)))
+    gw = max(2, min(gw, int(w)))
+    gh = max(2, min(gh, int(h)))
+
+    cell_w = w / gw
+    cell_h = h / gh
+    n_cells = gw * gh
+
+    def cid(cx, cy):
+        return cy * gw + cx
+
+    # ---- 2. Optional manual seeds: pre-connect their local neighbourhood ----
+    priority_cells = []
+    if manual_seeds is not None and len(manual_seeds) > 0:
+        seeds = np.asarray(manual_seeds, dtype=np.float64)
+        gx = np.clip((seeds[:, 0] / w * gw).astype(np.int64), 0, gw - 1)
+        gy = np.clip((seeds[:, 1] / h * gh).astype(np.int64), 0, gh - 1)
+        priority_cells = list(set(int(gy[i]) * gw + int(gx[i]) for i in range(len(seeds))))
+
+    # ---- 3. Collect all internal walls (edge between two cells) ----
+    # orient: 0 = vertical wall (between left/right), 1 = horizontal wall (top/bottom)
+    cx, cy = np.meshgrid(np.arange(gw - 1), np.arange(gh))
+    cx = cx.ravel()
+    cy = cy.ravel()
+    wallsv = np.column_stack([cid(cx, cy), cid(cx + 1, cy), np.full(len(cx), 0), cx, cy])
+
+    cx, cy = np.meshgrid(np.arange(gw), np.arange(gh - 1))
+    cx = cx.ravel()
+    cy = cy.ravel()
+    wallsh = np.column_stack([cid(cx, cy), cid(cx, cy + 1), np.full(len(cx), 1), cx, cy])
+
+    walls = np.concatenate([wallsv, wallsh])
+
+    if len(walls) == 0:
+        return [np.array([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])]
+
+    # ---- 4. Random order, biased by image weights ----
+    weights = _seed_weights(img_small, rng, bias_type)
+    if weights is not None:
+        hh, ww = weights.shape
+        mid_x = (walls[:, 3] + 0.5) / gw * ww
+        mid_y = (walls[:, 4] + 0.5) / gh * hh
+        ix = np.clip(mid_x.astype(np.int64), 0, ww - 1)
+        iy = np.clip(mid_y.astype(np.int64), 0, hh - 1)
+        prio = weights[iy, ix].astype(np.float64)
+        prio = prio / (prio.max() + 1e-12)
+        order = np.argsort(prio + rng.uniform(0.0, 0.5, size=len(prio)))
+    else:
+        order = rng.permutation(len(walls))
+
+    # ---- 5. Knock down walls only across different components ----
+    uf = UnionFind(n_cells)
+    for c in priority_cells:
+        cx, cy = c % gw, c // gw
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nx, ny = cx + dx, cy + dy
+            if 0 <= nx < gw and 0 <= ny < gh:
+                uf.union(c, cid(nx, ny))
+
+    kept = np.ones(len(walls), dtype=bool)
+
+    target_removed = int(len(walls) * break_ratio)
+    removed = 0
+    for wi in order:
+        if removed >= target_removed:
+            break
+        a, b = walls[wi, 0], walls[wi, 1]
+        if uf.connected(a, b):
+            # Already connected -> this wall must stay (no cycles allowed).
+            continue
+        uf.union(a, b)
+        kept[wi] = False
+        removed += 1
+
+    # ---- 6. Group cells by component, emit each component's outline ----
+    polygons = [
+        grid_mask_to_polygon(cells % gw, cells // gw) * (cell_w, cell_h)
+        for cells in uf.components()
+    ]
+
+    # output walls
+    walls = walls[kept]
+    t = max(1.0, min(cell_w, cell_h) * wall_thickness_ratio)
+    half = t * 0.5
+
+    is_v = walls[:, 2] == 0
+    cx = walls[:, 3]
+    cy = walls[:, 4]
+    x = (cx + 1) * cell_w
+    y = (cy + 1) * cell_h
+    x0 = cx * cell_w
+    x1 = (cx + 1) * cell_w
+    y0 = cy * cell_h
+    y1 = (cy + 1) * cell_h
+    xs = np.zeros((len(walls), 4))
+    ys = np.zeros((len(walls), 4))
+
+    xs[is_v] = np.stack([x - half, x + half, x + half, x - half], axis=1)[is_v]
+    ys[is_v] = np.stack([y0, y0, y1, y1], axis=1)[is_v]
+
+    xs[~is_v] = np.stack([x0, x1, x1, x0], axis=1)[~is_v]
+    ys[~is_v] = np.stack([y - half, y - half, y + half, y + half], axis=1)[~is_v]
+
+    polygons.extend(np.stack([xs, ys], axis=-1))
+
+    return polygons
+
+
 # ---------- Triangle-based per-cell sampling ----------
 
 def dominant_palette_index_for_polygons(polygons, pal_indices, n_palette, w, h):
@@ -1816,7 +1947,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "metro", "flowers", "flowers_soft", "river",
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
                 "pebbles", "pebbles_in_river", "awns", "crusaders",
-                "rampart", "bubbles", "folding_fans", "folding_fans2"
+                "rampart", "bubbles", "folding_fans", "folding_fans2", "maze"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -2010,6 +2141,11 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 sector_sweep=np.pi * 0.75,
                 split_fan_face=True,
                 output_mode="fan"
+            )
+        elif cell_shape == "maze":
+            polygons = maze_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
             )
         else:
             polygons = voronoi_cut_cells(
