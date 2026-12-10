@@ -61,6 +61,7 @@ fully editable.
   pair of neighbours; walls are then randomly knocked down only when the two
   cells are not yet connected, so the maze stays acyclic and
   fully connected. Remaining walls are drawn as thin rectangular panes.
+  - `hearts` — heart-shaped cells packed across the canvas, each pane tinted from the photo underneath so the whole picture reads as a mosaic of little hearts
 - Optional seed biasing:
   - `none` — uniform Poisson-disk sampling
   - `edges` — seeds concentrated on strong image edges

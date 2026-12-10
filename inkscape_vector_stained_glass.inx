@@ -27,6 +27,8 @@
         <option value="folding_fans">Folding Fans</option>
         <option value="folding_fans2">Folding Fans (split face)</option>
         <option value="maze">Maze</option>
+        <option value="hearts">Hearts</option>
+        <option value="hearts2">Hearts (Asymmetric)</option>
     </param>
     <param name="n_colors" type="int" min="4" max="32" gui-text="Palette colors">12</param>
     <param name="n_seeds" type="int" min="4" max="5000" gui-text="Number of seeds">600</param>

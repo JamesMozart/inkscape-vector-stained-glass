@@ -1885,6 +1885,118 @@ def maze_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
 
     return polygons
 
+# hearts
+def hearts_cut_cells(
+        img_small, pal_indices, n_palette, palette, w, h,
+        n_seeds, manual_seeds, rng, bias_type,
+        asymmetric=False
+    ):
+    n_target = max(1, n_seeds)
+    # --- coverage-tracking raster ---
+    res = int(np.sqrt(n_target * 12))
+    res = min(256, max(64, res))
+    aspect = w / max(h, 1e-6)
+    if aspect >= 1.0:
+        gw = res
+        gh = max(2, int(round(res / aspect)))
+    else:
+        gh = res
+        gw = max(2, int(round(res * aspect)))
+    cw = w / gw
+    ch = h / gh
+    gx = (np.arange(gw) + 0.5) * cw
+    gy = (np.arange(gh) + 0.5) * ch
+    GX, GY = np.meshgrid(gx, gy)
+
+    # --- growth increment per step ---
+    covered = np.zeros((gh, gw), dtype=bool)
+
+    max_steps = max(n_target * 2, 64)
+    max_seeds = max(n_target * 2, 64)
+
+    steps = np.linspace(0.0, 1.0, max_steps)
+    factors = 1.0 / (1.0 + 19.0 * steps)
+    # factors = rng.uniform(0.5, 1.5, size=max_seeds)
+    overlap_times = 1.6
+    r_unit = overlap_times * np.sqrt((w * h) / factors[:n_target].sum() / np.pi)
+    r_seq = r_unit * factors
+
+    l_seeds = 0
+    seeds = np.zeros((max_seeds, 2), dtype=np.float64)
+    angle_step_sign = rng.choice([-1.0, 1.0])
+    base_angle0 = rng.uniform(0.0, 2.0 * np.pi)
+    # golden-angle spacing
+    seed_angels = (base_angle0
+                + (angle_step_sign * np.arange(max_seeds) * 2.399963229728653)
+                ) % 2.0 * np.pi
+    asymmetric_jitters = rng.choice([-1.0, 1.0], size=max_seeds) * rng.uniform(0.25 * np.pi, 0.75 * np.pi, size=max_seeds)
+
+    def _heart_fun(theta, jitter):
+        if asymmetric:
+            cutoff = np.abs(jitter) / np.pi
+            theta1 = theta % (2.0 * np.pi) * (1.0 - cutoff) + cutoff * np.pi
+            return (1.0 + np.cos(theta1)) * (2.0 + np.cos(theta + jitter)) / 1.5 / (1.0 - cutoff)
+        return (1.0 + np.cos(theta))
+
+    def add_seed(c):
+        nonlocal l_seeds
+        dx = GX - c[0]
+        dy = GY - c[1]
+        dist = np.hypot(dx, dy)
+        theta = np.arctan2(dy, dx)
+        new_covered = dist < r_seq[l_seeds] * _heart_fun(theta + seed_angels[l_seeds], asymmetric_jitters[l_seeds])
+        np.logical_or(covered, new_covered, out=covered)
+        seeds[l_seeds] = c
+        l_seeds += 1
+
+    # --- initial seed(s): all born at step 0 ---
+    if manual_seeds is not None and len(manual_seeds) > 0:
+        init = np.asarray(manual_seeds, dtype=np.float64)
+        init = np.clip(init, (0.0, 0.0), (w, h))
+    else:
+        init = generate_seeds(w, h, 1, img_small, rng, bias_type)
+
+    for c in init:
+        add_seed(c)
+    t = 1
+
+    # --- simulate growth until fully covered ---
+    weights = _seed_weights(img_small, rng, bias_type)
+    while t < max_steps and l_seeds < max_seeds:
+        if covered.all():
+            break
+        uy, ux = np.nonzero(~covered)
+        if len(uy) == 0:
+            break
+        if weights is not None:
+            prob = weights[uy, ux]
+            prob = prob / prob.sum()
+            k = int(rng.choice(len(uy), p=prob))
+        else:
+            k = int(rng.integers(len(uy)))
+        cx = (ux[k] + rng.uniform(0.2, 0.8)) * cw
+        cy = (uy[k] + rng.uniform(0.2, 0.8)) * ch
+        c = np.clip((cx, cy), (0.0, 0.0), (w, h))
+        add_seed(c)
+        t += 1
+
+    # --- output one polygon per sector ---
+    seeds = seeds[:l_seeds]
+    seed_angels = seed_angels[:l_seeds]
+    r_seq = r_seq[:l_seeds]
+    asymmetric_jitters = asymmetric_jitters[:l_seeds]
+
+    polygons = []
+    n_arc = 36
+    thetas = np.linspace(0.0, 2.0 * np.pi, n_arc, endpoint=False)
+
+    for seed, rr, th0, aj in zip(seeds, r_seq, seed_angels, asymmetric_jitters):
+        r_vis = rr * _heart_fun(th0 + thetas, aj) / math.cos(math.pi / n_arc)
+        pts = np.column_stack([np.cos(thetas), np.sin(thetas)]) * r_vis[:, None]
+        polygons.append(pts + seed)
+
+    return polygons
+
 
 # ---------- Triangle-based per-cell sampling ----------
 
@@ -1947,7 +2059,8 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "metro", "flowers", "flowers_soft", "river",
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
                 "pebbles", "pebbles_in_river", "awns", "crusaders",
-                "rampart", "bubbles", "folding_fans", "folding_fans2", "maze"
+                "rampart", "bubbles", "folding_fans", "folding_fans2", "maze",
+                "hearts", "hearts2"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -2146,6 +2259,17 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             polygons = maze_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
+            )
+        elif cell_shape == "hearts":
+            polygons = hearts_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
+            )
+        elif cell_shape == "hearts2":
+            polygons = hearts_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type,
+                asymmetric=True
             )
         else:
             polygons = voronoi_cut_cells(
