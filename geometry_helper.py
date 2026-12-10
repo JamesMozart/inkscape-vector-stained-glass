@@ -519,14 +519,39 @@ def grid_mask_to_polygon(gx, gy):
         else:
             edge_map[cid(x, y)] = cid(x, y - 1)
 
-    start = cid(gx[0], gy[0])
-    cur = edge_map[start]
+    end = cid(gx[0], gy[0])
+    cur = edge_map[end]
 
-    polygon = [start]
+    polygon = []
+    # every point can enter 2 times
+    max_pts = len(edge_map) * 2
 
-    while cur in edge_map and cur not in polygon:
+    while cur != end and len(polygon) < max_pts:       
+        # try find way to exit holes
+        if cur in polygon:
+            nxt = None
+            x = cur % gw
+            y = cur // gw
+            targets = np.clip([
+                [x - 1, y],
+                [x + 1, y],
+                [x, y - 1],
+                [x, y + 1]
+            ], (0, 0), (gw - 1, gh - 1))
+            for xx, yy in targets:
+                id = cid(xx, yy)
+                if id not in polygon and id in edge_map:
+                    nxt = id
+                    break
+            if nxt is None:
+                break
+        else:
+            nxt = edge_map[cur]
+
         polygon.append(cur)
-        cur = edge_map[cur]
+        cur = nxt
+
+    polygon.append(end)
 
     polygon = np.asarray(polygon)
     return np.column_stack([polygon % gw + xmin, polygon // gw + ymin])
