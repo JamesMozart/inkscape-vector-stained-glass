@@ -1,5 +1,7 @@
 # Inkscape Vector Stained Glass
 
+![Example output](example_butterflies.png)
+
 Turn a photo into a handmade stained-glass window: pick an image, choose
 how it gets cut — organic shards, sharp triangles, knife slashes,
 city-grid tiles, blooming petals, or river swirls — and watch it break
@@ -62,6 +64,9 @@ fully editable.
   cells are not yet connected, so the maze stays acyclic and
   fully connected. Remaining walls are drawn as thin rectangular panes.
   - `hearts` — heart-shaped cells packed across the canvas, each pane tinted from the photo underneath so the whole picture reads as a mosaic of little hearts
+  - `butterflies` — butterfly-shaped cells packed across the canvas, each
+  pane tinted from the photo underneath so the whole picture reads as a
+  mosaic of fluttering butterflies
 - Optional seed biasing:
   - `none` — uniform Poisson-disk sampling
   - `edges` — seeds concentrated on strong image edges

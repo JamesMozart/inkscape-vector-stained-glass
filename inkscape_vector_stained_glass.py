@@ -1450,7 +1450,7 @@ def rampart_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
 
     thetas = np.atan2(P[:, 1], P[:, 0])
     phase = rng.uniform(0.0, 2 * np.pi, size=n_fg_poly)
-    amp = rng.uniform(0.2, 0.6, size=n_fg_poly)
+    amp = rng.uniform(0.25, 0.75, size=n_fg_poly)
     radical = 1.0 - (1 + np.cos(thetas * 2 + phase[poly_id])) / 2 * amp[poly_id]
     P *= radical[:, None]
 
@@ -1581,7 +1581,7 @@ def fans_cut_cells(
     rib_step = math.radians(rib_step_deg)
     n_poly_per_seed = 1
     if output_mode == "fan":
-        n_poly_per_seed += sector_sweep / rib_step
+        n_poly_per_seed += sector_sweep / rib_step / 2
         
     n_target = max(int(n_seeds / n_poly_per_seed), 1)
 
@@ -1670,9 +1670,14 @@ def fans_cut_cells(
 
     # --- simulate growth until fully covered ---
     weights = _seed_weights(img_small, rng, bias_type)
+    # grow fan from border to center by default
+    if weights is None and output_mode == "fan":
+        weights = (np.arange(gh)[:, None] / gh - 0.5) ** 2 + (np.arange(gw)[None: :] / gw - 0.5) ** 2 + 0.5
+        # weights = weights.max() + 1 - weights
+
     while t < max_steps and l_seeds < max_seeds:
-        if arrival.max() <= t:
-            break
+        # if arrival.max() <= t:
+        #     break
         uncovered = arrival > t
         uy, ux = np.nonzero(uncovered)
         if len(uy) == 0:
@@ -1705,13 +1710,13 @@ def fans_cut_cells(
     r = r[good]
 
     # make fans near center or conner in front, by layers
-    if output_mode == "fan":
-        # is_small = np.where(birth_times > T_final // 3 * 2, 1.0, 0.0)
-        thetas = seed_angels[:,0] + seed_angels[:,1] / 2
-        order = np.argsort(-np.sum((seeds / (w, h) - 0.5) ** 2, axis=-1))
-        seed_angels = seed_angels[order]
-        seeds = seeds[order]
-        r = r[order]
+    # if output_mode == "fan":
+    #     # is_small = np.where(birth_times > T_final // 3 * 2, 1.0, 0.0)
+    #     thetas = seed_angels[:,0] + seed_angels[:,1] / 2
+    #     order = np.argsort(-np.sum((seeds / (w, h) - 0.5) ** 2, axis=-1))
+    #     seed_angels = seed_angels[order]
+    #     seeds = seeds[order]
+    #     r = r[order]
 
     polygons = []
 
@@ -1889,7 +1894,7 @@ def maze_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
 def hearts_cut_cells(
         img_small, pal_indices, n_palette, palette, w, h,
         n_seeds, manual_seeds, rng, bias_type,
-        asymmetric=False
+        output_mode="heart"
     ):
     n_target = max(1, n_seeds)
     # --- coverage-tracking raster ---
@@ -1932,11 +1937,13 @@ def hearts_cut_cells(
     asymmetric_jitters = rng.choice([-1.0, 1.0], size=max_seeds) * rng.uniform(0.25 * np.pi, 0.75 * np.pi, size=max_seeds)
 
     def _heart_fun(theta, jitter):
-        if asymmetric:
-            cutoff = np.abs(jitter) / np.pi
-            theta1 = theta % (2.0 * np.pi) * (1.0 - cutoff) + cutoff * np.pi
-            return (1.0 + np.cos(theta1)) * (2.0 + np.cos(theta + jitter)) / 1.5 / (1.0 - cutoff)
-        return (1.0 + np.cos(theta))
+        if output_mode=="asymmetric":
+            theta %= (2.0 * np.pi)
+            amp = 1.5 - np.abs(theta / np.pi - 1.0) ** 0.5  - np.cos(theta + jitter) / 2.0
+            return amp * (1.0 - np.cos(theta))
+        elif output_mode == "butterflies":
+            return (1.25 - 0.5 * np.cos(4.0 * theta)) * (1.0 - 0.5 * np.cos(theta + jitter))
+        return 1.0 - np.cos(theta)
 
     def add_seed(c):
         nonlocal l_seeds
@@ -1988,11 +1995,19 @@ def hearts_cut_cells(
 
     polygons = []
     n_arc = 36
-    thetas = np.linspace(0.0, 2.0 * np.pi, n_arc, endpoint=False)
+    
+    if output_mode == "butterflies":
+        thetas = np.linspace(0.0, 2.0 * np.pi, n_arc, endpoint=False)
+    else:
+        thetas = np.concatenate([
+            np.sin(np.linspace(0.0, 0.5, n_arc // 2, endpoint=False) * np.pi) / 2.0,
+            1.0 - np.sin(np.linspace(0.5, 1.0, n_arc // 2, endpoint=False) * np.pi) / 2.0
+        ]) * 2.0 * np.pi
 
     for seed, rr, th0, aj in zip(seeds, r_seq, seed_angels, asymmetric_jitters):
-        r_vis = rr * _heart_fun(th0 + thetas, aj) / math.cos(math.pi / n_arc)
-        pts = np.column_stack([np.cos(thetas), np.sin(thetas)]) * r_vis[:, None]
+        r_vis = rr * _heart_fun(thetas, aj) / math.cos(math.pi / n_arc)
+        th = thetas - th0
+        pts = np.column_stack([np.cos(th), np.sin(th)]) * r_vis[:, None]
         polygons.append(pts + seed)
 
     return polygons
@@ -2060,7 +2075,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
                 "pebbles", "pebbles_in_river", "awns", "crusaders",
                 "rampart", "bubbles", "folding_fans", "folding_fans2", "maze",
-                "hearts", "hearts2"
+                "hearts", "hearts2", "butterflies"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -2269,7 +2284,13 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             polygons = hearts_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type,
-                asymmetric=True
+                output_mode="asymmetric"
+            )
+        elif cell_shape == "butterflies":
+            polygons = hearts_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type,
+                output_mode="butterflies"
             )
         else:
             polygons = voronoi_cut_cells(
