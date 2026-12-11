@@ -11,26 +11,27 @@
         <option value="quads">Quads (merged Delaunay)</option>
         <option value="knife_cut">Knife cut (Slash Dimension)</option>
         <option value="metro">Metro</option>
+        <option value="maze">Maze</option>
+        <option value="splinters">Splinters</option>
+        <option value="glass_facade">Glass Facade</option>
         <option value="flowers">Flowers</option>
         <option value="flowers_soft">Flowers (soft edges)</option>
         <option value="river">River</option>
         <option value="flowers_in_river">Flowers in river</option>
-        <option value="splinters">Splinters</option>
-        <option value="crystals">Crystals</option>
         <option value="poster_wall">Poster wall</option>
         <option value="pebbles">Pebbles</option>
         <option value="pebbles_in_river">Pebbles in river</option>
-        <option value="awns">Awns</option>
-        <option value="crusaders">Crusaders</option>
-        <option value="rampart">Rampart</option>
         <option value="bubbles">Bubbles</option>
         <option value="folding_fans">Folding Fans</option>
         <option value="folding_fans2">Folding Fans (split face)</option>
-        <option value="maze">Maze</option>
         <option value="hearts">Hearts</option>
         <option value="hearts2">Hearts (asymmetric leaf shape)</option>
         <option value="butterflies">Butterflies</option>
         <option value="biscuits">Biscuits</option>
+        <option value="awns">Awns</option>
+        <option value="crusaders">Crusaders</option>
+        <option value="rampart">Rampart</option>
+        <option value="crystals">Crystals</option>
     </param>
     <param name="n_colors" type="int" min="4" max="32" gui-text="Palette colors">12</param>
     <param name="n_seeds" type="int" min="4" max="5000" gui-text="Number of seeds">600</param>

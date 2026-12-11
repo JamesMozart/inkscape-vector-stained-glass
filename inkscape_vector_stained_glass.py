@@ -1115,6 +1115,52 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
     return cells
 
 
+def glass_facade_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                         bias_type, angle_jitter=0.2):
+    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+    n_layers = 5
+
+    if manual_seeds is not None and len(manual_seeds) > 0:
+        seeds = np.asarray(manual_seeds, dtype=np.float64)
+    else:
+        seeds = generate_seeds(w, h, n_seeds // n_layers, img_small, rng, bias_type)
+
+    if len(seeds) == 0:
+        return [rect]
+
+    # Start with a single rectangle; cells list holds current polygons.
+    cells = [rect]
+
+    N = (np.linspace(0.0, 1.0, n_layers, endpoint=False) ** 2.0 * len(seeds)).astype(np.int64)
+    layer_seeds = np.split(seeds, N[1:])
+    base_angles = np.linspace(0.0, (n_layers - 1) * rng.choice([-1, 1]) * 2.0 * np.pi, n_layers, endpoint=False) + rng.uniform(0, 2 * np.pi) + rng.uniform(-angle_jitter, angle_jitter, size=n_layers)
+    for ss, theta in zip(layer_seeds, base_angles):
+          # Direction vector
+        dx, dy = np.cos(theta), np.sin(theta)
+
+        # Line through seed: normal (a, b), c such that a*x + b*y + c = 0
+        a = -dy
+        b = dx
+        oc = -(a * ss[:, 0] + b * ss[:, 1])
+
+        for c in oc:
+            new_cells = []
+            for poly in cells:
+                left, right = clip_polygon_halfplane_both(poly, a, b, c)
+                left = simplify_poly(left)
+                right = simplify_poly(right)
+                if len(left) >= 3:
+                    new_cells.append(left)
+                if len(right) >= 3:
+                    new_cells.append(right)
+            cells = new_cells
+
+        if len(cells) > n_seeds * 4:
+            break
+
+    return cells
+
+
 # ---------- voronoi cut ----------
 def min_area_rect_axis_aligned_batch(polys):
     if len(polys) == 0:
@@ -2093,7 +2139,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
                 "pebbles", "pebbles_in_river", "awns", "crusaders",
                 "rampart", "bubbles", "folding_fans", "folding_fans2", "maze",
-                "hearts", "hearts2", "butterflies", "biscuits"
+                "hearts", "hearts2", "butterflies", "biscuits", "glass_facade"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -2316,6 +2362,11 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type, output_shape="biscuit"
             )
+        elif cell_shape == "glass_facade":
+            polygons = glass_facade_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
+            )
         else:
             polygons = voronoi_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
@@ -2340,18 +2391,19 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
         offset_y = img_y
 
         paths = []
-        for i, poly in enumerate(polygons):
+        lens = np.fromiter((len(p) for p in polygons), dtype=np.int64)
+        final_polygons = np.concatenate(polygons) * (scale_x, scale_y) + (offset_x, offset_y)
+        final_polygons = np.split(final_polygons, np.cumsum(lens)[:-1])
+        for di, poly in zip(dom_idx, final_polygons):
             if len(poly) < 3:
                 continue
-            r, g, b = (int(v) for v in palette[dom_idx[i]])
+            r, g, b = (int(v) for v in palette[di])
 
-            d_parts = [f"M {poly[0][0] * scale_x + offset_x:.3f},{poly[0][1] * scale_y + offset_y:.3f} "]
-            for pt in poly[1:]:
-                d_parts.append(f"L {pt[0] * scale_x + offset_x:.3f},{pt[1] * scale_y + offset_y:.3f} ")
-            d_parts.append("Z")
+            parts = [f"{x:.3f},{y:.3f}" for x, y in poly]
+            d = "M " + " L ".join(parts) + " Z"
 
             path = inkex.PathElement()
-            path.set("d", "".join(d_parts))
+            path.set("d", d)
             path.set("fill", f"rgb({r},{g},{b})")
             path.set("stroke", "#1a1a1a")
             sw = self.options.stroke_width * ((scale_x + scale_y) / 2.0)

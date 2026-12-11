@@ -71,6 +71,7 @@ fully editable.
   ellipse modulated by a low-frequency cosine plus a wavy edge term), packed
   across the canvas and tinted from the photo underneath for a warm
   cookie-mosaic look
+  - `glass_facade` — the canvas is broken into long horizontal/vertical panes like the glass curtain wall of a skyscraper.
 - Optional seed biasing:
   - `none` — uniform Poisson-disk sampling
   - `edges` — seeds concentrated on strong image edges
