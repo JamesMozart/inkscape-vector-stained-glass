@@ -67,6 +67,10 @@ fully editable.
   - `butterflies` — butterfly-shaped cells packed across the canvas, each
   pane tinted from the photo underneath so the whole picture reads as a
   mosaic of fluttering butterflies
+  - `biscuits` — biscuit-shaped cells with a gently rippled outline (an
+  ellipse modulated by a low-frequency cosine plus a wavy edge term), packed
+  across the canvas and tinted from the photo underneath for a warm
+  cookie-mosaic look
 - Optional seed biasing:
   - `none` — uniform Poisson-disk sampling
   - `edges` — seeds concentrated on strong image edges
@@ -110,6 +114,8 @@ Open **Extensions → Render → Vector Stained Glass**.
 | `random_seed`  | int    | `42`      | RNG seed for reproducible results.                                                              |
 | `blur_size`    | int    | `0`       | Median pre-processing blur size in pixels (0 disables). Forced to odd values.                   |
 | `max_dim`      | int    | `300`     | Max dimension (px) of the downscaled copy used for processing (16–1080).                        |
+| `clip_to_image`      | bool    | `False`     | clip the whole result to the image bounds
+        if self.options.clip_to_image:                        |
 
 ## License
 

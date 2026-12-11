@@ -30,6 +30,7 @@
         <option value="hearts">Hearts</option>
         <option value="hearts2">Hearts (asymmetric leaf shape)</option>
         <option value="butterflies">Butterflies</option>
+        <option value="biscuits">Biscuits</option>
     </param>
     <param name="n_colors" type="int" min="4" max="32" gui-text="Palette colors">12</param>
     <param name="n_seeds" type="int" min="4" max="5000" gui-text="Number of seeds">600</param>
@@ -46,6 +47,7 @@
     <param name="max_dim" type="int"
        min="16" max="1080"
            gui-text="Processing resolution (px, set it higher for 1000+ seeds)">300</param>
+    <param name="clip_to_image" type="bool" gui-text="Clip result to image bounds">false</param>
     <effect>
         <object-type>all</object-type>
         <effects-menu>

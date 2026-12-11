@@ -1148,7 +1148,7 @@ def min_area_rect_axis_aligned_batch(polys):
     ], axis=1)  # (n_poly, 4, 2)
     return out
 
-def min_enclosing_ellipse_polygon_batch(polys, n_sides=12, rng=None):
+def min_enclosing_ellipse_polygon_batch(polys, n_sides=12, rng=None, jitter_type="pebble"):
     """Batch version: compute an approximate minimum enclosing ellipse for
     each polygon and return an n_sides polygon approximation.
 
@@ -1273,12 +1273,26 @@ def min_enclosing_ellipse_polygon_batch(polys, n_sides=12, rng=None):
     ey = b_axis[:, None] * sin_t[None, :]
     c_rot = np.cos(angle)[:, None]
     s_rot = np.sin(angle)[:, None]
-    phase = rng.uniform(0.0, 2.0 * np.pi, size=n_poly)
-    amp = rng.uniform(0.0, 0.3, size=n_poly)
-    freq = rng.choice(3, n_poly)
-    radical = 1.0 + amp[:, None] * (1 + np.cos(phase[:, None] + thetas[None, :] * freq[:, None]))
-    out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot)                                # (n_poly, M)
-    out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot) * radical
+
+    # jitter
+    if jitter_type == "pebble":
+        phase = rng.uniform(0.0, 2.0 * np.pi, size=n_poly)
+        amp = rng.uniform(0.0, 0.3, size=n_poly)
+        freq = rng.choice(3, n_poly)
+        radical = 1.0 + amp[:, None] * (1 + np.cos(phase[:, None] + thetas[None, :] * freq[:, None]))
+        out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot * radical)                                # (n_poly, M)
+        out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot * radical)
+    elif jitter_type == "biscuit":
+        phase = rng.uniform(0.0, 2.0 * np.pi, size=n_poly)
+        freq = rng.choice(np.arange(3, 6), n_poly)
+        amp = 1.0 + 0.25 * np.abs(np.cos(freq[:, None] * thetas[None, :] + phase[:, None]))
+        e = (1.25 - 0.25 * np.cos(thetas[None, :] + phase[:, None]))
+        radical = amp * e
+        out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot) * radical                               # (n_poly, M)
+        out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot) * radical
+    else:
+        out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot)                                # (n_poly, M)
+        out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot)
 
     out = np.stack([out_x, out_y], axis=2)                                      # (n_poly, M, 2)
 
@@ -1302,6 +1316,10 @@ def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
     elif output_shape == "ellipse":
         n_seg = 24 if n_seeds <= 500 else 12
         polygons = min_enclosing_ellipse_polygon_batch(polygons, n_seg, rng)
+    elif output_shape == "biscuit":
+        n_seg = 36
+        polygons = min_enclosing_ellipse_polygon_batch(polygons, n_seg, rng, jitter_type="biscuit")
+
     
     if warp_polygons:
         centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
@@ -2075,7 +2093,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
                 "pebbles", "pebbles_in_river", "awns", "crusaders",
                 "rampart", "bubbles", "folding_fans", "folding_fans2", "maze",
-                "hearts", "hearts2", "butterflies"
+                "hearts", "hearts2", "butterflies", "biscuits"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -2086,6 +2104,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
         )
         pars.add_argument("--random_seed", type=int, default=42)
         pars.add_argument("--max_dim", type=int, default=600)
+        pars.add_argument("--clip_to_image", type=bool, default=False)
 
     def _load_image(self, image):
         xlink = image.get("{http://www.w3.org/1999/xlink}href")
@@ -2292,6 +2311,11 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 bias_type=self.options.bias_type,
                 output_mode="butterflies"
             )
+        elif cell_shape == "biscuits":
+            polygons = voronoi_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type, output_shape="biscuit"
+            )
         else:
             polygons = voronoi_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
@@ -2308,7 +2332,6 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
 
         # 5. Build SVG paths
         group = inkex.Group()
-        group.set("id", "vector_stained_glass")
         group.set("inkscape:label", "Vector Stained Glass")
 
         scale_x = img_w / w
@@ -2340,6 +2363,23 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
 
         if img_transform:
             group.set("transform", img_transform)
+
+        # Optional: clip the whole result to the image bounds
+        if self.options.clip_to_image:
+            clip_path = inkex.ClipPath()
+            clip_path.set("clipPathUnits", "userSpaceOnUse")
+
+            rect = inkex.Rectangle()
+            rect.set("x", f"{img_x:.6f}")
+            rect.set("y", f"{img_y:.6f}")
+            rect.set("width", f"{img_w:.6f}")
+            rect.set("height", f"{img_h:.6f}")
+            if img_transform:
+                rect.set("transform", img_transform)
+            clip_path.append(rect)
+            self.svg.defs.append(clip_path)
+
+            group.set("clip-path", f"url(#{clip_path.get_id()})")
 
         self.svg.append(group)
 
