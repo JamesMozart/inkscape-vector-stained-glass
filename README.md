@@ -1,5 +1,7 @@
 # Inkscape Vector Stained Glass
 
+![Example output](example_butterflies.png)
+
 Turn a photo into a handmade stained-glass window: pick an image, choose
 how it gets cut — organic shards, sharp triangles, knife slashes,
 city-grid tiles, blooming petals, or river swirls — and watch it break
@@ -62,6 +64,14 @@ fully editable.
   cells are not yet connected, so the maze stays acyclic and
   fully connected. Remaining walls are drawn as thin rectangular panes.
   - `hearts` — heart-shaped cells packed across the canvas, each pane tinted from the photo underneath so the whole picture reads as a mosaic of little hearts
+  - `butterflies` — butterfly-shaped cells packed across the canvas, each
+  pane tinted from the photo underneath so the whole picture reads as a
+  mosaic of fluttering butterflies
+  - `biscuits` — biscuit-shaped cells with a gently rippled outline (an
+  ellipse modulated by a low-frequency cosine plus a wavy edge term), packed
+  across the canvas and tinted from the photo underneath for a warm
+  cookie-mosaic look
+  - `glass_facade` — the canvas is broken into long horizontal/vertical panes like the glass curtain wall of a skyscraper.
 - Optional seed biasing:
   - `none` — uniform Poisson-disk sampling
   - `edges` — seeds concentrated on strong image edges
@@ -105,6 +115,8 @@ Open **Extensions → Render → Vector Stained Glass**.
 | `random_seed`  | int    | `42`      | RNG seed for reproducible results.                                                              |
 | `blur_size`    | int    | `0`       | Median pre-processing blur size in pixels (0 disables). Forced to odd values.                   |
 | `max_dim`      | int    | `300`     | Max dimension (px) of the downscaled copy used for processing (16–1080).                        |
+| `clip_to_image`      | bool    | `False`     | clip the whole result to the image bounds
+        if self.options.clip_to_image:                        |
 
 ## License
 

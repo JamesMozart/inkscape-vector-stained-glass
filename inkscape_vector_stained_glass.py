@@ -1115,6 +1115,52 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
     return cells
 
 
+def glass_facade_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                         bias_type, angle_jitter=0.2):
+    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+    n_layers = 5
+
+    if manual_seeds is not None and len(manual_seeds) > 0:
+        seeds = np.asarray(manual_seeds, dtype=np.float64)
+    else:
+        seeds = generate_seeds(w, h, n_seeds // n_layers, img_small, rng, bias_type)
+
+    if len(seeds) == 0:
+        return [rect]
+
+    # Start with a single rectangle; cells list holds current polygons.
+    cells = [rect]
+
+    N = (np.linspace(0.0, 1.0, n_layers, endpoint=False) ** 2.0 * len(seeds)).astype(np.int64)
+    layer_seeds = np.split(seeds, N[1:])
+    base_angles = np.linspace(0.0, (n_layers - 1) * rng.choice([-1, 1]) * 2.0 * np.pi, n_layers, endpoint=False) + rng.uniform(0, 2 * np.pi) + rng.uniform(-angle_jitter, angle_jitter, size=n_layers)
+    for ss, theta in zip(layer_seeds, base_angles):
+          # Direction vector
+        dx, dy = np.cos(theta), np.sin(theta)
+
+        # Line through seed: normal (a, b), c such that a*x + b*y + c = 0
+        a = -dy
+        b = dx
+        oc = -(a * ss[:, 0] + b * ss[:, 1])
+
+        for c in oc:
+            new_cells = []
+            for poly in cells:
+                left, right = clip_polygon_halfplane_both(poly, a, b, c)
+                left = simplify_poly(left)
+                right = simplify_poly(right)
+                if len(left) >= 3:
+                    new_cells.append(left)
+                if len(right) >= 3:
+                    new_cells.append(right)
+            cells = new_cells
+
+        if len(cells) > n_seeds * 4:
+            break
+
+    return cells
+
+
 # ---------- voronoi cut ----------
 def min_area_rect_axis_aligned_batch(polys):
     if len(polys) == 0:
@@ -1148,7 +1194,7 @@ def min_area_rect_axis_aligned_batch(polys):
     ], axis=1)  # (n_poly, 4, 2)
     return out
 
-def min_enclosing_ellipse_polygon_batch(polys, n_sides=12, rng=None):
+def min_enclosing_ellipse_polygon_batch(polys, n_sides=12, rng=None, jitter_type="pebble"):
     """Batch version: compute an approximate minimum enclosing ellipse for
     each polygon and return an n_sides polygon approximation.
 
@@ -1273,12 +1319,26 @@ def min_enclosing_ellipse_polygon_batch(polys, n_sides=12, rng=None):
     ey = b_axis[:, None] * sin_t[None, :]
     c_rot = np.cos(angle)[:, None]
     s_rot = np.sin(angle)[:, None]
-    phase = rng.uniform(0.0, 2.0 * np.pi, size=n_poly)
-    amp = rng.uniform(0.0, 0.3, size=n_poly)
-    freq = rng.choice(3, n_poly)
-    radical = 1.0 + amp[:, None] * (1 + np.cos(phase[:, None] + thetas[None, :] * freq[:, None]))
-    out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot)                                # (n_poly, M)
-    out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot) * radical
+
+    # jitter
+    if jitter_type == "pebble":
+        phase = rng.uniform(0.0, 2.0 * np.pi, size=n_poly)
+        amp = rng.uniform(0.0, 0.3, size=n_poly)
+        freq = rng.choice(3, n_poly)
+        radical = 1.0 + amp[:, None] * (1 + np.cos(phase[:, None] + thetas[None, :] * freq[:, None]))
+        out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot * radical)                                # (n_poly, M)
+        out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot * radical)
+    elif jitter_type == "biscuit":
+        phase = rng.uniform(0.0, 2.0 * np.pi, size=n_poly)
+        freq = rng.choice(np.arange(3, 6), n_poly)
+        amp = 1.0 + 0.25 * np.abs(np.cos(freq[:, None] * thetas[None, :] + phase[:, None]))
+        e = (1.25 - 0.25 * np.cos(thetas[None, :] + phase[:, None]))
+        radical = amp * e
+        out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot) * radical                               # (n_poly, M)
+        out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot) * radical
+    else:
+        out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot)                                # (n_poly, M)
+        out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot)
 
     out = np.stack([out_x, out_y], axis=2)                                      # (n_poly, M, 2)
 
@@ -1302,6 +1362,10 @@ def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
     elif output_shape == "ellipse":
         n_seg = 24 if n_seeds <= 500 else 12
         polygons = min_enclosing_ellipse_polygon_batch(polygons, n_seg, rng)
+    elif output_shape == "biscuit":
+        n_seg = 36
+        polygons = min_enclosing_ellipse_polygon_batch(polygons, n_seg, rng, jitter_type="biscuit")
+
     
     if warp_polygons:
         centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
@@ -1450,7 +1514,7 @@ def rampart_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
 
     thetas = np.atan2(P[:, 1], P[:, 0])
     phase = rng.uniform(0.0, 2 * np.pi, size=n_fg_poly)
-    amp = rng.uniform(0.2, 0.6, size=n_fg_poly)
+    amp = rng.uniform(0.25, 0.75, size=n_fg_poly)
     radical = 1.0 - (1 + np.cos(thetas * 2 + phase[poly_id])) / 2 * amp[poly_id]
     P *= radical[:, None]
 
@@ -1581,7 +1645,7 @@ def fans_cut_cells(
     rib_step = math.radians(rib_step_deg)
     n_poly_per_seed = 1
     if output_mode == "fan":
-        n_poly_per_seed += sector_sweep / rib_step
+        n_poly_per_seed += sector_sweep / rib_step / 2
         
     n_target = max(int(n_seeds / n_poly_per_seed), 1)
 
@@ -1670,9 +1734,14 @@ def fans_cut_cells(
 
     # --- simulate growth until fully covered ---
     weights = _seed_weights(img_small, rng, bias_type)
+    # grow fan from border to center by default
+    if weights is None and output_mode == "fan":
+        weights = (np.arange(gh)[:, None] / gh - 0.5) ** 2 + (np.arange(gw)[None: :] / gw - 0.5) ** 2 + 0.5
+        # weights = weights.max() + 1 - weights
+
     while t < max_steps and l_seeds < max_seeds:
-        if arrival.max() <= t:
-            break
+        # if arrival.max() <= t:
+        #     break
         uncovered = arrival > t
         uy, ux = np.nonzero(uncovered)
         if len(uy) == 0:
@@ -1705,13 +1774,13 @@ def fans_cut_cells(
     r = r[good]
 
     # make fans near center or conner in front, by layers
-    if output_mode == "fan":
-        # is_small = np.where(birth_times > T_final // 3 * 2, 1.0, 0.0)
-        thetas = seed_angels[:,0] + seed_angels[:,1] / 2
-        order = np.argsort(-np.sum((seeds / (w, h) - 0.5) ** 2, axis=-1))
-        seed_angels = seed_angels[order]
-        seeds = seeds[order]
-        r = r[order]
+    # if output_mode == "fan":
+    #     # is_small = np.where(birth_times > T_final // 3 * 2, 1.0, 0.0)
+    #     thetas = seed_angels[:,0] + seed_angels[:,1] / 2
+    #     order = np.argsort(-np.sum((seeds / (w, h) - 0.5) ** 2, axis=-1))
+    #     seed_angels = seed_angels[order]
+    #     seeds = seeds[order]
+    #     r = r[order]
 
     polygons = []
 
@@ -1889,7 +1958,7 @@ def maze_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, ma
 def hearts_cut_cells(
         img_small, pal_indices, n_palette, palette, w, h,
         n_seeds, manual_seeds, rng, bias_type,
-        asymmetric=False
+        output_mode="heart"
     ):
     n_target = max(1, n_seeds)
     # --- coverage-tracking raster ---
@@ -1932,11 +2001,13 @@ def hearts_cut_cells(
     asymmetric_jitters = rng.choice([-1.0, 1.0], size=max_seeds) * rng.uniform(0.25 * np.pi, 0.75 * np.pi, size=max_seeds)
 
     def _heart_fun(theta, jitter):
-        if asymmetric:
-            cutoff = np.abs(jitter) / np.pi
-            theta1 = theta % (2.0 * np.pi) * (1.0 - cutoff) + cutoff * np.pi
-            return (1.0 + np.cos(theta1)) * (2.0 + np.cos(theta + jitter)) / 1.5 / (1.0 - cutoff)
-        return (1.0 + np.cos(theta))
+        if output_mode=="asymmetric":
+            theta %= (2.0 * np.pi)
+            amp = 1.5 - np.abs(theta / np.pi - 1.0) ** 0.5  - np.cos(theta + jitter) / 2.0
+            return amp * (1.0 - np.cos(theta))
+        elif output_mode == "butterflies":
+            return (1.25 - 0.5 * np.cos(4.0 * theta)) * (1.0 - 0.5 * np.cos(theta + jitter))
+        return 1.0 - np.cos(theta)
 
     def add_seed(c):
         nonlocal l_seeds
@@ -1988,11 +2059,19 @@ def hearts_cut_cells(
 
     polygons = []
     n_arc = 36
-    thetas = np.linspace(0.0, 2.0 * np.pi, n_arc, endpoint=False)
+    
+    if output_mode == "butterflies":
+        thetas = np.linspace(0.0, 2.0 * np.pi, n_arc, endpoint=False)
+    else:
+        thetas = np.concatenate([
+            np.sin(np.linspace(0.0, 0.5, n_arc // 2, endpoint=False) * np.pi) / 2.0,
+            1.0 - np.sin(np.linspace(0.5, 1.0, n_arc // 2, endpoint=False) * np.pi) / 2.0
+        ]) * 2.0 * np.pi
 
     for seed, rr, th0, aj in zip(seeds, r_seq, seed_angels, asymmetric_jitters):
-        r_vis = rr * _heart_fun(th0 + thetas, aj) / math.cos(math.pi / n_arc)
-        pts = np.column_stack([np.cos(thetas), np.sin(thetas)]) * r_vis[:, None]
+        r_vis = rr * _heart_fun(thetas, aj) / math.cos(math.pi / n_arc)
+        th = thetas - th0
+        pts = np.column_stack([np.cos(th), np.sin(th)]) * r_vis[:, None]
         polygons.append(pts + seed)
 
     return polygons
@@ -2060,7 +2139,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 "flowers_in_river", "splinters", "crystals", "poster_wall",
                 "pebbles", "pebbles_in_river", "awns", "crusaders",
                 "rampart", "bubbles", "folding_fans", "folding_fans2", "maze",
-                "hearts", "hearts2"
+                "hearts", "hearts2", "butterflies", "biscuits", "glass_facade"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -2071,6 +2150,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
         )
         pars.add_argument("--random_seed", type=int, default=42)
         pars.add_argument("--max_dim", type=int, default=600)
+        pars.add_argument("--clip_to_image", type=bool, default=False)
 
     def _load_image(self, image):
         xlink = image.get("{http://www.w3.org/1999/xlink}href")
@@ -2269,7 +2349,23 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             polygons = hearts_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type,
-                asymmetric=True
+                output_mode="asymmetric"
+            )
+        elif cell_shape == "butterflies":
+            polygons = hearts_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type,
+                output_mode="butterflies"
+            )
+        elif cell_shape == "biscuits":
+            polygons = voronoi_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type, output_shape="biscuit"
+            )
+        elif cell_shape == "glass_facade":
+            polygons = glass_facade_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type
             )
         else:
             polygons = voronoi_cut_cells(
@@ -2287,7 +2383,6 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
 
         # 5. Build SVG paths
         group = inkex.Group()
-        group.set("id", "vector_stained_glass")
         group.set("inkscape:label", "Vector Stained Glass")
 
         scale_x = img_w / w
@@ -2296,18 +2391,19 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
         offset_y = img_y
 
         paths = []
-        for i, poly in enumerate(polygons):
+        lens = np.fromiter((len(p) for p in polygons), dtype=np.int64)
+        final_polygons = np.concatenate(polygons) * (scale_x, scale_y) + (offset_x, offset_y)
+        final_polygons = np.split(final_polygons, np.cumsum(lens)[:-1])
+        for di, poly in zip(dom_idx, final_polygons):
             if len(poly) < 3:
                 continue
-            r, g, b = (int(v) for v in palette[dom_idx[i]])
+            r, g, b = (int(v) for v in palette[di])
 
-            d_parts = [f"M {poly[0][0] * scale_x + offset_x:.3f},{poly[0][1] * scale_y + offset_y:.3f} "]
-            for pt in poly[1:]:
-                d_parts.append(f"L {pt[0] * scale_x + offset_x:.3f},{pt[1] * scale_y + offset_y:.3f} ")
-            d_parts.append("Z")
+            parts = [f"{x:.3f},{y:.3f}" for x, y in poly]
+            d = "M " + " L ".join(parts) + " Z"
 
             path = inkex.PathElement()
-            path.set("d", "".join(d_parts))
+            path.set("d", d)
             path.set("fill", f"rgb({r},{g},{b})")
             path.set("stroke", "#1a1a1a")
             sw = self.options.stroke_width * ((scale_x + scale_y) / 2.0)
@@ -2319,6 +2415,23 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
 
         if img_transform:
             group.set("transform", img_transform)
+
+        # Optional: clip the whole result to the image bounds
+        if self.options.clip_to_image:
+            clip_path = inkex.ClipPath()
+            clip_path.set("clipPathUnits", "userSpaceOnUse")
+
+            rect = inkex.Rectangle()
+            rect.set("x", f"{img_x:.6f}")
+            rect.set("y", f"{img_y:.6f}")
+            rect.set("width", f"{img_w:.6f}")
+            rect.set("height", f"{img_h:.6f}")
+            if img_transform:
+                rect.set("transform", img_transform)
+            clip_path.append(rect)
+            self.svg.defs.append(clip_path)
+
+            group.set("clip-path", f"url(#{clip_path.get_id()})")
 
         self.svg.append(group)
 
