@@ -1141,7 +1141,15 @@ def glass_facade_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_s
         # Line through seed: normal (a, b), c such that a*x + b*y + c = 0
         a = -dy
         b = dx
-        oc = -(a * ss[:, 0] + b * ss[:, 1])
+        oc = np.sort(-(a * ss[:, 0] + b * ss[:, 1]))
+
+        # suppress cuts that are too close together (within 2% of the diagonal)
+        oc_diff = np.maximum(
+            np.abs(np.roll(oc, -1) - oc),
+            np.abs(np.roll(oc, 1) - oc)
+        )
+
+        oc = oc[oc_diff > np.sqrt(w * h) * 0.02]
 
         for c in oc:
             new_cells = []
