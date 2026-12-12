@@ -85,7 +85,6 @@ def clip_polygon_halfplane_both_batch(polys, a, b, c):
     pos = np.concatenate([[0], np.cumsum(lens)])
     P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T, 2)
     PN = np.concatenate([np.roll(np.asarray(p, dtype=np.float64), -1, axis=0) for p in polys], axis=0)  # (T, 2)
-    poly_id = np.repeat(np.arange(n_poly), lens)
 
     ab = np.array([a, b], dtype=float)
     dist = P @ ab + c
