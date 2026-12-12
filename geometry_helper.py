@@ -102,15 +102,6 @@ def clip_polygon_halfplane_both_batch(polys, a, b, c):
         inside_idx = np.nonzero(inside)[0]
         idx = np.argsort(np.concatenate([intersect_idx, inside_idx]))
         return np.concatenate([intersect_points, poly[inside]])[idx]
-
-    def _intersect(p1, p2):
-        # d holds distances for the whole polygon; recompute per-edge is cheap
-        d1 = p1 @ ab + c
-        d2 = p2 @ ab + c
-        denom = d1 - d2
-        safe = np.abs(denom) > 1e-12
-        t = np.where(safe, d1 / np.where(safe, denom, 1.0), 0.0)
-        return p1 + t[..., None] * (p2 - p1)
     
     for i in range(n_poly):
         pi = pos[i]
@@ -122,7 +113,15 @@ def clip_polygon_halfplane_both_batch(polys, a, b, c):
         else:
             inside_lo_i = inside_lo[pi:pin]
             intersect_idx = np.nonzero(intersect_lo_mask[pi:pin])[0]
-            intersect_points = _intersect(poly[intersect_idx - 1], poly[intersect_idx])
+            dist_i = dist[pi:pin]
+            p1 = poly[intersect_idx - 1]
+            p2 = poly[intersect_idx]
+            d1 = dist_i[intersect_idx - 1]
+            d2 = dist_i[intersect_idx]
+            denom = d1 - d2
+            safe = np.abs(denom) > 1e-12
+            t = np.where(safe, d1 / np.where(safe, denom, 1.0), 0.0)
+            intersect_points = p1 + t[..., None] * (p2 - p1)
             yield _clip(poly, inside_lo_i, intersect_idx, intersect_points)
             yield _clip(poly, ~inside_lo_i, intersect_idx, intersect_points)
 
