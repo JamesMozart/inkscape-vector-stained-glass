@@ -10,7 +10,7 @@ from PIL import Image, ImageFilter
 from inkex.units import convert_unit
 
 from image_helper import pil_quantize_indices, same_color_components, component_representative_points_dt, simple_saliency, thread_pool
-from geometry_helper import clip_polygon_halfplane_both, clip_polygon_rect, solve_linear_abc, simplify_poly, snap_points_to_rect,\
+from geometry_helper import clip_polygon_halfplane_both, clip_polygon_halfplane_both_batch, clip_polygon_rect, solve_linear_abc, simplify_poly, snap_points_to_rect,\
     dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch, delaunay_triangulate,\
     grid_mask_to_polygon, UnionFind
 
@@ -747,14 +747,10 @@ def centroid_cut_sparse(centroids, w, h, n_seeds, rng, edge_map=None):
         if len(cells) > n_seeds:
             break
         new_cells = []
-        for poly in cells:
-            left, right = clip_polygon_halfplane_both(poly, a, b, c)
-            left = simplify_poly(left)
-            right = simplify_poly(right)
-            if len(left) >= 3:
-                new_cells.append(left)
-            if len(right) >= 3:
-                new_cells.append(right)
+        for p in clip_polygon_halfplane_both_batch(cells, a, b, c):
+            p = simplify_poly(p)
+            if len(p) >= 3:
+                new_cells.append(p)
         cells = new_cells
     return cells
 
@@ -1153,14 +1149,10 @@ def glass_facade_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_s
 
         for c in oc:
             new_cells = []
-            for poly in cells:
-                left, right = clip_polygon_halfplane_both(poly, a, b, c)
-                left = simplify_poly(left)
-                right = simplify_poly(right)
-                if len(left) >= 3:
-                    new_cells.append(left)
-                if len(right) >= 3:
-                    new_cells.append(right)
+            for p in clip_polygon_halfplane_both_batch(cells, a, b, c):
+                p = simplify_poly(p)
+                if len(p) >= 3:
+                    new_cells.append(p)
             cells = new_cells
 
         if len(cells) > n_seeds * 4:
@@ -1555,11 +1547,10 @@ def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
         out = [poly]
         for a, b, c in lines:
             new_out = []
-            for P in out:
-                for p in clip_polygon_halfplane_both(P, a, b, c):
-                    p = simplify_poly(p)
-                    if len(p) >= 3:
-                        new_out.append(p)
+            for p in clip_polygon_halfplane_both_batch(out, a, b, c):
+                p = simplify_poly(p)
+                if len(p) >= 3:
+                    new_out.append(p)
             out = new_out
         return out
     
