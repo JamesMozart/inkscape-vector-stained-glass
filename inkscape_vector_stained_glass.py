@@ -748,9 +748,9 @@ def centroid_cut_sparse(centroids, w, h, n_seeds, rng, edge_map=None):
             break
         new_cells = []
         for p in clip_polygon_halfplane_both_batch(cells, a, b, c):
-            p = simplify_poly(p)
-            if len(p) >= 3:
-                new_cells.append(p)
+            # p = simplify_poly(p)
+            # if len(p) >= 3:
+            new_cells.append(p)
         cells = new_cells
     return cells
 
@@ -1150,9 +1150,9 @@ def glass_facade_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_s
         for c in oc:
             new_cells = []
             for p in clip_polygon_halfplane_both_batch(cells, a, b, c):
-                p = simplify_poly(p)
-                if len(p) >= 3:
-                    new_cells.append(p)
+                # p = simplify_poly(p)
+                # if len(p) >= 3:
+                new_cells.append(p)
             cells = new_cells
 
         if len(cells) > n_seeds * 4:
@@ -1548,9 +1548,9 @@ def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
         for a, b, c in lines:
             new_out = []
             for p in clip_polygon_halfplane_both_batch(out, a, b, c):
-                p = simplify_poly(p)
-                if len(p) >= 3:
-                    new_out.append(p)
+                # p = simplify_poly(p)
+                # if len(p) >= 3:
+                new_out.append(p)
             out = new_out
         return out
     
