@@ -50,12 +50,6 @@ def clip_polygon_halfplane_both_batch(polys, a, b, c):
     intersect_lo_mask = inside_lo ^ inside_lo_prev
 
     all_one_side = ~np.logical_or.reduceat(intersect_lo_mask, pos[:-1])
-
-    def _clip(poly, inside, intersect_idx, intersect_points):
-        """Sutherland-Hodgman using a precomputed inside mask."""
-        inside_idx = np.nonzero(inside)[0]
-        idx = np.argsort(np.concatenate([intersect_idx, inside_idx]))
-        return np.concatenate([intersect_points, poly[inside]])[idx]
     
     for i in range(n_poly):
         poly = polys[i]
