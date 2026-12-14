@@ -2145,7 +2145,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
         )
         pars.add_argument("--random_seed", type=int, default=42)
         pars.add_argument("--max_dim", type=int, default=600)
-        pars.add_argument("--clip_to_image", type=bool, default=False)
+        pars.add_argument("--clip_to_image", type=inkex.Boolean, default=False)
 
     def _load_image(self, image):
         xlink = image.get("{http://www.w3.org/1999/xlink}href")
