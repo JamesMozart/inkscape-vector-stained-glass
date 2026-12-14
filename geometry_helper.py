@@ -71,11 +71,12 @@ def clip_polygon_halfplane_both_batch(polys, a, b, c):
             t = np.where(safe, d1 / np.where(safe, denom, 1.0), 0.0)
             intersect_points = p1 + t[..., None] * (p2 - p1)
 
-            # todo multi points intersection
-            idx0, idx1 = intersect_idx[:2]
+            # multi points intersection
+            idx0 = intersect_idx[0]
+            parts = np.split(np.roll(poly, -idx0, axis=0), intersect_idx[1:] - idx0)
 
-            yield np.concatenate([poly[idx0: idx1], intersect_points[::-1]])
-            yield np.concatenate([poly[idx1:], poly[:idx0], intersect_points])
+            for part, ip, ipn in zip(parts, intersect_points, np.roll(intersect_points, -1, axis=0)):
+                yield np.concatenate([[ipn, ip], part])
 
 
 def clip_polygon_rect(poly, w, h):
