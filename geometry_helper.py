@@ -32,53 +32,6 @@ def clip_polygon_halfplane(poly, a, b, c):
     return np.concatenate([intersect_points, poly[inside]])[idx]
 
 
-def clip_polygon_halfplane_both(poly, a, b, c, eps=1e-9):
-    """Clip a convex polygon against a*x + b*y + c <= 0 AND >= 0.
-
-    Returns
-    -------
-    left : ndarray (M, 2)
-        The part with a*x + b*y + c <= 0.
-    right : ndarray (K, 2)
-        The part with a*x + b*y + c >= 0.
-    Each may be empty (shape (0, 2)) if the polygon lies entirely on the
-    other side.  Together they partition the input polygon.
-    """
-    poly = np.asarray(poly, dtype=float)
-
-    ab = np.array([a, b], dtype=float)
-    dist = poly @ ab + c                     # (N,)
-    inside_lo = dist <= eps                  # <= 0 side
-    inside_hi = dist >= -eps                 # >= 0 side
-
-    # Fully on one side: one side is the whole polygon, the other empty.
-    if inside_lo.all():
-        return poly, np.empty((0, 2), dtype=float)
-    if inside_hi.all():
-        return np.empty((0, 2), dtype=float), poly
-
-    def _clip(inside):
-        """Sutherland-Hodgman using a precomputed inside mask."""
-        inside_idx = np.nonzero(inside)[0]
-        intersect_idx = np.nonzero(np.diff(inside, prepend=inside[-1]))[0]
-        idx = np.argsort(np.concatenate([intersect_idx, inside_idx]))
-        intersect_points = _intersect(poly[intersect_idx - 1], poly[intersect_idx])
-        return np.concatenate([intersect_points, poly[inside]])[idx]
-
-    def _intersect(p1, p2):
-        # d holds distances for the whole polygon; recompute per-edge is cheap
-        d1 = p1 @ ab + c
-        d2 = p2 @ ab + c
-        denom = d1 - d2
-        safe = np.abs(denom) > 1e-12
-        t = np.where(safe, d1 / np.where(safe, denom, 1.0), 0.0)
-        return p1 + t[:, None] * (p2 - p1)
-
-    left = _clip(inside_lo)
-    right = _clip(inside_hi)
-    return left, right
-
-
 def clip_polygon_halfplane_both_batch(polys, a, b, c):
     polys = [np.asarray(p, dtype=np.float64) for p in polys if len(p) >= 3]
     n_poly = len(polys)
@@ -105,13 +58,13 @@ def clip_polygon_halfplane_both_batch(polys, a, b, c):
         return np.concatenate([intersect_points, poly[inside]])[idx]
     
     for i in range(n_poly):
-        pi = pos[i]
-        pin = pos[i + 1]
-        poly = P[pi:pin]
+        poly = polys[i]
         # Fully on one side: one side is the whole polygon, the other empty.
         if all_one_side[i]:
             yield poly
         else:
+            pi = pos[i]
+            pin = pos[i + 1]
             intersect_idx = np.nonzero(intersect_lo_mask[pi:pin])[0]
             dist_i = dist[pi:pin]
 
@@ -124,13 +77,11 @@ def clip_polygon_halfplane_both_batch(polys, a, b, c):
             t = np.where(safe, d1 / np.where(safe, denom, 1.0), 0.0)
             intersect_points = p1 + t[..., None] * (p2 - p1)
 
-            idx = np.argsort(np.concatenate([intersect_idx, np.arange(len(poly))]))
-            full_poly = np.concatenate([intersect_points, poly])[idx]
+            # todo multi points intersection
+            idx0, idx1 = intersect_idx[:2]
 
-            idx0, idx1 = np.nonzero(idx == np.arange(len(intersect_idx))[:, None])[1]
-
-            yield full_poly[idx0: idx1 + 1]
-            yield np.concatenate([full_poly[idx1:], full_poly[:idx0 + 1]])
+            yield np.concatenate([poly[idx0: idx1], intersect_points[::-1]])
+            yield np.concatenate([poly[idx1:], poly[:idx0], intersect_points])
 
 
 def clip_polygon_rect(poly, w, h):

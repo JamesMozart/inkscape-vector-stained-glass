@@ -10,7 +10,7 @@ from PIL import Image, ImageFilter
 from inkex.units import convert_unit
 
 from image_helper import pil_quantize_indices, same_color_components, component_representative_points_dt, simple_saliency, thread_pool
-from geometry_helper import clip_polygon_halfplane_both, clip_polygon_halfplane_both_batch, clip_polygon_rect, solve_linear_abc, simplify_poly, snap_points_to_rect,\
+from geometry_helper import clip_polygon_halfplane_both_batch, clip_polygon_rect, solve_linear_abc, simplify_poly, snap_points_to_rect,\
     dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch, delaunay_triangulate,\
     grid_mask_to_polygon, UnionFind
 
@@ -1094,16 +1094,12 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
         b = dx
         c = -(a * seed[0] + b * seed[1])
 
-        left, right = clip_polygon_halfplane_both(poly, a, b, c)
-        left = simplify_poly(left)
-        right = simplify_poly(right)
-        if len(left) < 3 or len(right) < 3:
-            # Degenerate cut: skip this seed
-            continue
-
-        # Replace the target cell with the two halves
-        cells[target] = left
-        cells.append(right)
+        for i, p in enumerate(clip_polygon_halfplane_both_batch([poly], a, b, c)):
+            # Replace the target cell with the two halves
+            if i == 0:
+                cells[target] = p
+            else:
+                cells.append(p)
 
         if len(cells) >= n_seeds * 4:
             break
