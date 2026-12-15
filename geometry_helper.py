@@ -33,12 +33,11 @@ def clip_polygon_halfplane(poly, a, b, c):
 
 
 def clip_polygon_halfplane_both_batch(polys, a, b, c):
-    polys = [np.asarray(p, dtype=np.float64) for p in polys if len(p) >= 3]
-    n_poly = len(polys)
+    # polys = [np.asarray(p, dtype=np.float64) for p in polys if len(p) >= 3]
     lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
     pos = np.concatenate([[0], np.cumsum(lens)])
     P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T, 2)
-    PN = np.concatenate([np.roll(np.asarray(p, dtype=np.float64), -1, axis=0) for p in polys], axis=0)  # (T, 2)
+    # PN = np.concatenate([np.roll(np.asarray(p, dtype=np.float64), -1, axis=0) for p in polys], axis=0)  # (T, 2)
 
     ab = np.array([a, b], dtype=float)
     dist = P @ ab + c
@@ -49,34 +48,38 @@ def clip_polygon_halfplane_both_batch(polys, a, b, c):
     )
     intersect_lo_mask = inside_lo ^ inside_lo_prev
 
-    all_one_side = ~np.logical_or.reduceat(intersect_lo_mask, pos[:-1])
+    # Fully on one side: one side is the whole polygon, the other empty.
+    is_both_side = np.logical_or.reduceat(intersect_lo_mask, pos[:-1])
     
-    for i in range(n_poly):
+    for i in np.nonzero(is_both_side)[0]:
         poly = polys[i]
-        # Fully on one side: one side is the whole polygon, the other empty.
-        if all_one_side[i]:
-            yield poly
-        else:
-            pi = pos[i]
-            pin = pos[i + 1]
-            intersect_idx = np.nonzero(intersect_lo_mask[pi:pin])[0]
-            dist_i = dist[pi:pin]
+        pi = pos[i]
+        pin = pos[i + 1]
+        intersect_idx = np.nonzero(intersect_lo_mask[pi:pin])[0]
+        dist_i = dist[pi:pin]
 
-            p1 = poly[intersect_idx - 1]
-            p2 = poly[intersect_idx]
-            d1 = dist_i[intersect_idx - 1]
-            d2 = dist_i[intersect_idx]
-            denom = d1 - d2
-            safe = np.abs(denom) > 1e-12
-            t = np.where(safe, d1 / np.where(safe, denom, 1.0), 0.0)
-            intersect_points = p1 + t[..., None] * (p2 - p1)
+        p1 = poly[intersect_idx - 1]
+        p2 = poly[intersect_idx]
+        d1 = dist_i[intersect_idx - 1]
+        d2 = dist_i[intersect_idx]
+        denom = d1 - d2
+        safe = np.abs(denom) > 1e-12
+        t = np.where(safe, d1 / np.where(safe, denom, 1.0), 0.0)
+        intersect_points = p1 + t[..., None] * (p2 - p1)
 
-            # multi points intersection
-            idx0 = intersect_idx[0]
-            parts = np.split(np.roll(poly, -idx0, axis=0), intersect_idx[1:] - idx0)
+        # multi points intersection
+        idx0 = intersect_idx[0]
+        parts = np.split(np.roll(poly, -idx0, axis=0), intersect_idx[1:] - idx0)
 
-            for part, ip, ipn in zip(parts, intersect_points, np.roll(intersect_points, -1, axis=0)):
-                yield np.concatenate([[ipn, ip], part])
+        for ii, part, ip, ipn in zip(range(len(parts)), parts, intersect_points, np.roll(intersect_points, -1, axis=0)):
+            poly = np.concatenate([[ipn, ip], part])
+            if ii == 0:
+                polys[i] = poly
+            else:
+                polys.append(poly)
+
+    return polys
+            
 
 
 def clip_polygon_rect(poly, w, h):
