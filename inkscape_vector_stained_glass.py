@@ -1070,7 +1070,7 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
 
     if angel_mode == "blocky":
         base_angles = base_angle + rng.normal(0.0, angle_jitter, size=len(seeds))
-        base_angles[len(seeds) // 4:] += np.pi / 2.0
+        base_angles[len(seeds) // 10:] += np.pi / 2.0
     elif angel_mode == "sharp":
         base_angles = base_angle + rng.normal(0.0, angle_jitter, size=len(seeds))
     else:
