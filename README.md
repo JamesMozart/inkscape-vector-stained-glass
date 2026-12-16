@@ -67,6 +67,9 @@ fully editable.
   - `butterflies` — butterfly-shaped cells packed across the canvas, each
   pane tinted from the photo underneath so the whole picture reads as a
   mosaic of fluttering butterflies
+  - `shuriken` — shuriken-shaped cells (four-pointed throwing-star outlines) packed across the canvas, each pane tinted from the photo underneath so the whole picture reads as a mosaic of ninja stars.
+  - `gears` — gear-shaped cells (toothed discs with slightly varying tooth counts and radii) packed across the canvas, each pane tinted from the photo underneath so the whole picture reads as a mosaic of interlocking gears.
+  - `maples` — maple-leaf-shaped cells (palmate lobed outlines) packed across the canvas, each pane tinted from the photo underneath so the whole picture reads as a mosaic of maple leaves.
   - `biscuits` — biscuit-shaped cells with a gently rippled outline (an
   ellipse modulated by a low-frequency cosine plus a wavy edge term), packed
   across the canvas and tinted from the photo underneath for a warm

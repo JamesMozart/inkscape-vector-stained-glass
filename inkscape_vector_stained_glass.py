@@ -12,7 +12,7 @@ from inkex.units import convert_unit
 from image_helper import pil_quantize_indices, same_color_components, component_representative_points_dt, simple_saliency, thread_pool
 from geometry_helper import clip_polygon_halfplane_both_batch, clip_polygon_rect, solve_linear_abc, simplify_poly, snap_points_to_rect,\
     dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch, delaunay_triangulate,\
-    grid_mask_to_polygon, UnionFind
+    grid_mask_to_polygon, UnionFind, clip_polygon_halfplane_crack_batch
 
 
 def _boundary_points(w, h, spacing):
@@ -739,19 +739,14 @@ def centroid_cut_sparse(centroids, w, h, n_seeds, rng, edge_map=None):
             pairs = rng.choice(pairs, size=k, replace=False)
 
     # Start with full rectangle, cut by each pair's bisector
-    cells = [[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]]
+    cells = [np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])]
     ptsi = pts[pairs[:,0]]
     ptsj = pts[pairs[:,1]]
     abc = solve_linear_abc(ptsi, ptsj)
     for (a, b, c) in abc:
         if len(cells) > n_seeds:
             break
-        new_cells = []
-        for p in clip_polygon_halfplane_both_batch(cells, a, b, c):
-            # p = simplify_poly(p)
-            # if len(p) >= 3:
-            new_cells.append(p)
-        cells = new_cells
+        cells = clip_polygon_halfplane_both_batch(cells, a, b, c)
     return cells
 
 def _select_centroids_by_area_with_quota(labels, comp_pal, comp_ids, comp_info,
@@ -1016,11 +1011,11 @@ def river_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, m
 # ---------- line sweep cut ----------
 
 def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                         bias_type, angle_jitter=0.6):
+                         bias_type, angle_jitter=0.6, angel_mode="linspace"):
     """Sequential splinters cut.
 
     Strategy:
-      1. Generate seeds (manual if provided, else by bias).
+      1. Generate seeds.
       2. Start with the full rectangle.
       3. Process seeds one by one; for the polygon that currently contains the
          seed, cut it with a random-angle line passing through the seed
@@ -1032,13 +1027,7 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
     """
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
 
-    if manual_seeds is not None and len(manual_seeds) > 0:
-        seeds = np.asarray(manual_seeds, dtype=np.float64)
-    else:
-        seeds = generate_seeds(w, h, n_seeds, img_small, rng, bias_type)
-
-    if len(seeds) == 0:
-        return [rect]
+    seeds = generate_seeds(w, h, n_seeds, img_small, rng, bias_type)
 
     # Start with a single rectangle; cells list holds current polygons.
     cells = [rect]
@@ -1070,7 +1059,23 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
         inside = np.bitwise_xor.reduce(cross, axis=0)       # (H, W) bool
         return inside.any()
 
-    base_angles = np.linspace(0.0, rng.choice([-np.pi, np.pi]) / 2 * len(seeds), max(len(seeds), 1), endpoint=False) + rng.uniform(0, 2 * np.pi)
+    if manual_seeds is not None and len(manual_seeds) > 0:
+        if len(manual_seeds) != 2:
+            inkex.errormsg("Splinters modes can only select 2 manual seed.")
+            return []
+        d = manual_seeds[0] - manual_seeds[1]
+        base_angle = np.atan2(d[1], d[0])
+    else:
+        base_angle = rng.uniform(0.0, 2.0 * np.pi)
+
+    if angel_mode == "blocky":
+        base_angles = base_angle + rng.normal(0.0, angle_jitter, size=len(seeds))
+        base_angles[len(seeds) // 4:] += np.pi / 2.0
+    elif angel_mode == "sharp":
+        base_angles = base_angle + rng.normal(0.0, angle_jitter, size=len(seeds))
+    else:
+        base_angles = base_angle + np.linspace(0.0, rng.choice([-np.pi, np.pi]) / 2 * len(seeds), max(len(seeds), 1), endpoint=False)\
+            + rng.uniform(-angle_jitter, angle_jitter, size=len(seeds))
 
     for k, seed in enumerate(seeds):
         # Find the cell containing this seed
@@ -1085,7 +1090,7 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
         poly = cells[target]
 
         # Random line angle: golden-angle-ish base + jitter
-        theta = base_angles[k % len(base_angles)] + rng.uniform(-angle_jitter, angle_jitter)
+        theta = base_angles[k]
         # Direction vector
         dx, dy = math.cos(theta), math.sin(theta)
 
@@ -1108,24 +1113,28 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
 
 
 def glass_facade_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                         bias_type, angle_jitter=0.2):
+                         bias_type, angle_jitter=0.2, mode="normal"):
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
     n_layers = 5
 
-    if manual_seeds is not None and len(manual_seeds) > 0:
-        seeds = np.asarray(manual_seeds, dtype=np.float64)
-    else:
-        seeds = generate_seeds(w, h, n_seeds // n_layers, img_small, rng, bias_type)
-
-    if len(seeds) == 0:
-        return [rect]
+    seeds = generate_seeds(w, h, n_seeds // n_layers, img_small, rng, bias_type)
 
     # Start with a single rectangle; cells list holds current polygons.
     cells = [rect]
 
     N = (np.linspace(0.0, 1.0, n_layers, endpoint=False) ** 2.0 * len(seeds)).astype(np.int64)
     layer_seeds = np.split(seeds, N[1:])
-    base_angles = np.linspace(0.0, (n_layers - 1) * rng.choice([-1, 1]) * 2.0 * np.pi, n_layers, endpoint=False) + rng.uniform(0, 2 * np.pi) + rng.uniform(-angle_jitter, angle_jitter, size=n_layers)
+
+    if manual_seeds is not None and len(manual_seeds) > 0:
+        if len(manual_seeds) != 2:
+            inkex.errormsg("Glass Facade modes can only select 2 manual seed.")
+            return []
+        d = manual_seeds[0] - manual_seeds[1]
+        base_angle = np.atan2(d[1], d[0])
+    else:
+        base_angle = rng.uniform(0.0, 2.0 * np.pi) + rng.uniform(-angle_jitter, angle_jitter, size=n_layers)
+
+    base_angles = base_angle + np.linspace(0.0, (n_layers - 1) * rng.choice([-1, 1]) * 2.0 * np.pi, n_layers, endpoint=False)
     for ss, theta in zip(layer_seeds, base_angles):
           # Direction vector
         dx, dy = np.cos(theta), np.sin(theta)
@@ -1144,12 +1153,10 @@ def glass_facade_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_s
         oc = oc[oc_diff > np.sqrt(w * h) * 0.02]
 
         for c in oc:
-            new_cells = []
-            for p in clip_polygon_halfplane_both_batch(cells, a, b, c):
-                # p = simplify_poly(p)
-                # if len(p) >= 3:
-                new_cells.append(p)
-            cells = new_cells
+            if mode == "cracked":
+                cells = clip_polygon_halfplane_crack_batch(cells, a, b, c)
+            else:
+                cells = clip_polygon_halfplane_both_batch(cells, a, b, c)
 
         if len(cells) > n_seeds * 4:
             break
@@ -1542,12 +1549,7 @@ def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
 
         out = [poly]
         for a, b, c in lines:
-            new_out = []
-            for p in clip_polygon_halfplane_both_batch(out, a, b, c):
-                # p = simplify_poly(p)
-                # if len(p) >= 3:
-                new_out.append(p)
-            out = new_out
+            out = clip_polygon_halfplane_both_batch(out, a, b, c)
         return out
     
     thetas = rng.uniform(-1.0, 1.0, size=len(seeds)) * np.pi / 12
@@ -1993,16 +1995,48 @@ def hearts_cut_cells(
     seed_angels = (base_angle0
                 + (angle_step_sign * np.arange(max_seeds) * 2.399963229728653)
                 ) % 2.0 * np.pi
-    asymmetric_jitters = rng.choice([-1.0, 1.0], size=max_seeds) * rng.uniform(0.25 * np.pi, 0.75 * np.pi, size=max_seeds)
+    asymmetric_jitters = rng.uniform(-1.0, 1.0, size=max_seeds)
 
     def _heart_fun(theta, jitter):
         if output_mode=="asymmetric":
             theta %= (2.0 * np.pi)
-            amp = 1.5 - np.abs(theta / np.pi - 1.0) ** 0.5  - np.cos(theta + jitter) / 2.0
-            return amp * (1.0 - np.cos(theta))
+            jitter *= 0.5 * np.pi
+            jitter += np.where(jitter < 0.0, -0.25 * np.pi, 0.25 * np.pi)
+            amp = np.abs(theta / np.pi - 1.0) ** 1.5
+            distor = 1.0 - np.cos(theta + jitter) / 2.0
+            return amp * distor * 2.6
         elif output_mode == "butterflies":
+            jitter *= 0.5 * np.pi
+            jitter += np.where(jitter < 0.0, -0.25 * np.pi, 0.25 * np.pi)
             return (1.25 - 0.5 * np.cos(4.0 * theta)) * (1.0 - 0.5 * np.cos(theta + jitter))
-        return 1.0 - np.cos(theta)
+        elif output_mode == "shuliken":
+            sign = np.where(jitter < 0.0, -1.0, 1.0)
+            wave_len = 2.0 * np.pi / 4.0
+            threshold = 0.75
+            amp = (sign * theta) % wave_len / wave_len - threshold
+            amp /= np.where(amp < 0.0, -threshold, (1.0 - threshold))
+            amp2 = 0.1 + np.abs(jitter) ** 2 * 0.4
+            return (amp2 + amp * (1.0 - amp2)) * 2.2
+        elif output_mode == "gears":
+            wave_len = 2.0 * np.pi / 6.0
+            threshold = 0.35 + 0.1 * jitter
+            amp = np.where(theta % wave_len / wave_len - threshold < 0.0, 0.0, 1.0)
+            return 1.0 + 0.35 * amp
+        elif output_mode == "maples":
+            sign = np.where(jitter < 0.0, -1.0, 1.0)
+            wave_len = 2.0 * np.pi / 6.0
+            threshold = 0.75
+            amp = (sign * theta) % wave_len / wave_len - threshold
+            amp /= np.where(amp < 0.0, -threshold, (1.0 - threshold))
+            amp2 = 0.2 + np.abs(jitter) ** 2 * 0.3
+            jitter *= np.pi
+            distor = 1.0 - np.cos(theta + jitter) / 2.0
+            return (amp2 + amp * (1.0 - amp2)) * 2.2 * distor
+        # todo feathers
+
+        theta %= (2.0 * np.pi)
+        amp = np.abs(theta / np.pi - 1.0)
+        return amp * 2.2
 
     def add_seed(c):
         nonlocal l_seeds
@@ -2055,13 +2089,10 @@ def hearts_cut_cells(
     polygons = []
     n_arc = 36
     
-    if output_mode == "butterflies":
-        thetas = np.linspace(0.0, 2.0 * np.pi, n_arc, endpoint=False)
+    if output_mode in ["heart", "asymmetric", "maples"]:
+        thetas = (1.0 - np.cos(np.linspace(0.0, 1.0, n_arc, endpoint=False) * np.pi)) / 2.0 * 2.0 * np.pi
     else:
-        thetas = np.concatenate([
-            np.sin(np.linspace(0.0, 0.5, n_arc // 2, endpoint=False) * np.pi) / 2.0,
-            1.0 - np.sin(np.linspace(0.5, 1.0, n_arc // 2, endpoint=False) * np.pi) / 2.0
-        ]) * 2.0 * np.pi
+        thetas = np.linspace(0.0, 2.0 * np.pi, n_arc, endpoint=False)
 
     for seed, rr, th0, aj in zip(seeds, r_seq, seed_angels, asymmetric_jitters):
         r_vis = rr * _heart_fun(thetas, aj) / math.cos(math.pi / n_arc)
@@ -2131,10 +2162,11 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             choices=[
                 "voronoi", "triangles", "quads", "knife_cut",
                 "metro", "flowers", "flowers_soft", "river",
-                "flowers_in_river", "splinters", "crystals", "poster_wall",
-                "pebbles", "pebbles_in_river", "awns", "crusaders",
+                "flowers_in_river", "splinters", "splinters2", "splinters3", "crystals",
+                "poster_wall", "pebbles", "pebbles_in_river", "awns", "crusaders",
                 "rampart", "bubbles", "folding_fans", "folding_fans2", "maze",
-                "hearts", "hearts2", "butterflies", "biscuits", "glass_facade"
+                "hearts", "hearts2", "butterflies", "biscuits", "glass_facade", "glass_facade2",
+                "shuliken", "gears", "maples"
             ]
         )
         pars.add_argument("--n_colors", type=int, default=12)
@@ -2275,6 +2307,16 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
             )
+        elif cell_shape == "splinters2":
+            polygons = splinters_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type, angel_mode="blocky", angle_jitter=0.1
+            )
+        elif cell_shape == "splinters3":
+            polygons = splinters_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type, angel_mode="sharp", angle_jitter=0.1
+            )
         elif cell_shape == "crystals":
             polygons = crystals_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
@@ -2352,6 +2394,24 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 bias_type=self.options.bias_type,
                 output_mode="butterflies"
             )
+        elif cell_shape == "shuliken":
+            polygons = hearts_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type,
+                output_mode="shuliken"
+            )
+        elif cell_shape == "gears":
+            polygons = hearts_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type,
+                output_mode="gears"
+            )
+        elif cell_shape == "maples":
+            polygons = hearts_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type,
+                output_mode="maples"
+            )
         elif cell_shape == "biscuits":
             polygons = voronoi_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
@@ -2361,6 +2421,11 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             polygons = glass_facade_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
+            )
+        elif cell_shape == "glass_facade2":
+            polygons = glass_facade_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type, mode="cracked"
             )
         else:
             polygons = voronoi_cut_cells(

@@ -3,7 +3,8 @@
     <name>Vector Stained Glass</name>
     <id>com.example.inkscapevectorstainedglass</id>
     <label>Select a bitmap image on the canvas first, then apply.</label>
-    <label>If additional non-image elements are selected, their centers are used as seeds instead of random generated seeds, best for Cell shape: Flowers, River.</label>
+    <label>If additional non-image elements are selected, their centers are used as manual seeds instead of random generated seeds, best for Cell shape: Flowers, River.</label>
+    <label>For Splinters, Glass Facade, the first 2 manual seeds are used as directional guide line.</label>
     <param name="cell_shape" type="optiongroup" appearance="combo"
        gui-text="Cell shape:">
         <option value="voronoi">Voronoi (cracked glass)</option>
@@ -13,7 +14,10 @@
         <option value="metro">Metro</option>
         <option value="maze">Maze</option>
         <option value="splinters">Splinters</option>
+        <option value="splinters2">Splinters (blocky)</option>
+        <option value="splinters3">Splinters (sharp)</option>
         <option value="glass_facade">Glass Facade</option>
+        <option value="glass_facade2">Glass Facade (cracked)</option>
         <option value="flowers">Flowers</option>
         <option value="flowers_soft">Flowers (soft edges)</option>
         <option value="river">River</option>
@@ -27,6 +31,9 @@
         <option value="hearts">Hearts</option>
         <option value="hearts2">Hearts (asymmetric leaf shape)</option>
         <option value="butterflies">Butterflies</option>
+        <option value="shuliken">Shuliken</option>
+        <option value="maples">Maples</option>
+        <option value="gears">Gears</option>
         <option value="biscuits">Biscuits</option>
         <option value="awns">Awns</option>
         <option value="crusaders">Crusaders</option>
