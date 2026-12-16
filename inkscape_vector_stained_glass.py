@@ -739,19 +739,14 @@ def centroid_cut_sparse(centroids, w, h, n_seeds, rng, edge_map=None):
             pairs = rng.choice(pairs, size=k, replace=False)
 
     # Start with full rectangle, cut by each pair's bisector
-    cells = [[(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)]]
+    cells = [np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])]
     ptsi = pts[pairs[:,0]]
     ptsj = pts[pairs[:,1]]
     abc = solve_linear_abc(ptsi, ptsj)
     for (a, b, c) in abc:
         if len(cells) > n_seeds:
             break
-        new_cells = []
-        for p in clip_polygon_halfplane_both_batch(cells, a, b, c):
-            # p = simplify_poly(p)
-            # if len(p) >= 3:
-            new_cells.append(p)
-        cells = new_cells
+        cells = clip_polygon_halfplane_both_batch(cells, a, b, c)
     return cells
 
 def _select_centroids_by_area_with_quota(labels, comp_pal, comp_ids, comp_info,
@@ -1016,7 +1011,7 @@ def river_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, m
 # ---------- line sweep cut ----------
 
 def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                         bias_type, angle_jitter=0.6):
+                         bias_type, angle_jitter=0.6, angel_mode="linspace"):
     """Sequential splinters cut.
 
     Strategy:
@@ -1070,7 +1065,17 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
         inside = np.bitwise_xor.reduce(cross, axis=0)       # (H, W) bool
         return inside.any()
 
-    base_angles = np.linspace(0.0, rng.choice([-np.pi, np.pi]) / 2 * len(seeds), max(len(seeds), 1), endpoint=False) + rng.uniform(0, 2 * np.pi)
+    if angel_mode == "blocky":
+        base_angles = rng.uniform(0.0, 2.0 * np.pi)\
+            + rng.normal(0.0, angle_jitter, size=len(seeds))
+        base_angles[len(seeds) // 4:] += np.pi / 2.0
+    elif angel_mode == "sharp":
+        base_angles = rng.uniform(0.0, 2.0 * np.pi)\
+            + rng.normal(0.0, angle_jitter, size=len(seeds))
+    else:
+        base_angles = np.linspace(0.0, rng.choice([-np.pi, np.pi]) / 2 * len(seeds), max(len(seeds), 1), endpoint=False)\
+            + rng.uniform(0, 2 * np.pi)\
+            + rng.uniform(-angle_jitter, angle_jitter, size=len(seeds))
 
     for k, seed in enumerate(seeds):
         # Find the cell containing this seed
@@ -1085,7 +1090,7 @@ def splinters_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
         poly = cells[target]
 
         # Random line angle: golden-angle-ish base + jitter
-        theta = base_angles[k % len(base_angles)] + rng.uniform(-angle_jitter, angle_jitter)
+        theta = base_angles[k]
         # Direction vector
         dx, dy = math.cos(theta), math.sin(theta)
 
@@ -1144,12 +1149,7 @@ def glass_facade_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_s
         oc = oc[oc_diff > np.sqrt(w * h) * 0.02]
 
         for c in oc:
-            new_cells = []
-            for p in clip_polygon_halfplane_both_batch(cells, a, b, c):
-                # p = simplify_poly(p)
-                # if len(p) >= 3:
-                new_cells.append(p)
-            cells = new_cells
+            cells = clip_polygon_halfplane_both_batch(cells, a, b, c)
 
         if len(cells) > n_seeds * 4:
             break
@@ -1542,12 +1542,7 @@ def crusaders_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seed
 
         out = [poly]
         for a, b, c in lines:
-            new_out = []
-            for p in clip_polygon_halfplane_both_batch(out, a, b, c):
-                # p = simplify_poly(p)
-                # if len(p) >= 3:
-                new_out.append(p)
-            out = new_out
+            out = clip_polygon_halfplane_both_batch(out, a, b, c)
         return out
     
     thetas = rng.uniform(-1.0, 1.0, size=len(seeds)) * np.pi / 12
@@ -2131,8 +2126,8 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             choices=[
                 "voronoi", "triangles", "quads", "knife_cut",
                 "metro", "flowers", "flowers_soft", "river",
-                "flowers_in_river", "splinters", "crystals", "poster_wall",
-                "pebbles", "pebbles_in_river", "awns", "crusaders",
+                "flowers_in_river", "splinters", "splinters2", "splinters3", "crystals",
+                "poster_wall", "pebbles", "pebbles_in_river", "awns", "crusaders",
                 "rampart", "bubbles", "folding_fans", "folding_fans2", "maze",
                 "hearts", "hearts2", "butterflies", "biscuits", "glass_facade"
             ]
@@ -2274,6 +2269,16 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             polygons = splinters_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
+            )
+        elif cell_shape == "splinters2":
+            polygons = splinters_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type, angel_mode="blocky", angle_jitter=0.1
+            )
+        elif cell_shape == "splinters3":
+            polygons = splinters_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=self.options.bias_type, angel_mode="sharp", angle_jitter=0.1
             )
         elif cell_shape == "crystals":
             polygons = crystals_cut_cells(

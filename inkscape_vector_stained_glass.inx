@@ -13,6 +13,8 @@
         <option value="metro">Metro</option>
         <option value="maze">Maze</option>
         <option value="splinters">Splinters</option>
+        <option value="splinters2">Splinters (blocky)</option>
+        <option value="splinters3">Splinters (sharp)</option>
         <option value="glass_facade">Glass Facade</option>
         <option value="flowers">Flowers</option>
         <option value="flowers_soft">Flowers (soft edges)</option>
