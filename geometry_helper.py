@@ -477,7 +477,6 @@ def delaunay_triangulate(points):
         [center[0], center[1] + span],
     ])
     all_pts = np.vstack([pts, st])
-    n_all = len(all_pts)
 
     def circumcircle(p1, p2, p3):
         """Return (cx, cy, r2) of circumcircle. Degenerate -> r2 = -inf."""
@@ -521,7 +520,7 @@ def delaunay_triangulate(points):
                     edge_count[key] = [e, 1]
         boundary = [v[0] for v in edge_count.values() if v[1] == 1]
 
-        # Remove bad triangles
+        # Remove bad trianglesfor id in uf.components()
         for ti in sorted(bad, reverse=True):
             tri.pop(ti)
             cc.pop(ti)
@@ -632,8 +631,66 @@ class UnionFind:
     def connected(self, a, b):
         return self.find(a) == self.find(b)
 
-    def components(self):
-        roots = np.unique(self.parent)
-    
-        for root in roots:
+    def roots(self):
+        return np.unique(self.parent)
+
+    def components(self):   
+        for root in self.roots():
             yield np.nonzero(self.parent == root)[0]
+
+
+def points_in_poly(x, y, poly):
+    """Even-odd point-in-polygon test (closed loop)."""   
+    # Edge endpoints, closed loop
+    ax = poly[:, 0]                     # (N,)
+    ay = poly[:, 1]
+    bx = np.roll(ax, -1)        # (N,)  b = next vertex
+    by = np.roll(ay, -1)
+
+    # Broadcast to (N, I)
+    AY = ay[:, None]
+    BY = by[:, None]
+    AX = ax[:, None]
+    BX = bx[:, None]
+
+    cond = (AY > y) != (BY > y)                       # (N, I) bool
+    x_int = (BX - AX) * (y - AY) / (BY - AY + 1e-12) + AX
+    cross = cond & (x < x_int)                         # (N, I)
+
+    inside = np.bitwise_xor.reduce(cross, axis=0)       # (I) bool
+    return inside
+
+
+def convex_hull(points):
+    """Return convex hull vertices in counter-clockwise order."""
+    points = np.asarray(points, dtype=float)
+    # Sort by x ascending, then y ascending
+    order = np.lexsort((points[:, 1], points[:, 0]))
+    pts = points[order]
+
+    # Remove duplicate points
+    pts = np.unique(pts, axis=0)
+
+    if len(pts) <= 1:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    # Lower hull
+    lower = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+
+    # Upper hull
+    upper = []
+    for p in pts[::-1]:
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+
+    # Concatenate, dropping the duplicated endpoints
+    hull = np.array(lower[:-1] + upper[:-1])
+    return hull

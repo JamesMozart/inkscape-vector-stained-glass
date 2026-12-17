@@ -13,6 +13,7 @@
         <option value="knife_cut">Knife cut (Slash Dimension)</option>
         <option value="metro">Metro</option>
         <option value="maze">Maze</option>
+        <option value="tetris">Tetris</option>
         <option value="splinters">Splinters</option>
         <option value="splinters2">Splinters (blocky)</option>
         <option value="splinters3">Splinters (sharp)</option>
