@@ -698,8 +698,8 @@ def convex_hull(points):
 
 def triangle_wave(x, wave_len, ratio):
     """Triangle wave function with given wavelength and ratio."""
-    y = x % wave_len - ratio
-    y /= np.where(y < 0.0, -ratio, 1 - ratio)
+    y = x % wave_len / wave_len - ratio
+    y /= np.where(y < 0.0, -ratio, 1.0 - ratio)
     
     return y
 
