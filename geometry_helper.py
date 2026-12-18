@@ -694,3 +694,18 @@ def convex_hull(points):
     # Concatenate, dropping the duplicated endpoints
     hull = np.array(lower[:-1] + upper[:-1])
     return hull
+
+
+def triangle_wave(x, wave_len, ratio):
+    """Triangle wave function with given wavelength and ratio."""
+    y = x % wave_len - ratio
+    y /= np.where(y < 0.0, -ratio, 1 - ratio)
+    
+    return y
+
+def square_wave(x, wave_len, ratio):
+    """Square wave function with given wavelength and ratio."""
+    y = x % wave_len - ratio
+    y = np.where(y < 0.0, 0.0, 1.0)
+    
+    return y
