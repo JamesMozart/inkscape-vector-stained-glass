@@ -55,10 +55,17 @@
        min="16" max="1080"
            gui-text="Processing resolution (px, set it higher for 1000+ seeds)">300</param>
     <param name="vertex_distortion" type="optiongroup" appearance="combo"
-       gui-text="Vertex distortion">
+       gui-text="Vertex distortion type">
         <option value="none">None</option>
         <option value="swirl">River swirls</option>
+        <option value="simplex">Simplex noise</option>
+        <option value="fbm">Fractal noise</option>
+        <option value="turbulence">Turbulence</option>
+        <option value="simplex_tangent">Simplex noise (tangent)</option>
+        <option value="fbm_tangent">Fractal noise (tangent)</option>
+        <option value="turbulence_tangent">Turbulence (tangent)</option>
     </param>
+    <param name="distortion_strength" type="float" min="0" max="1000" precision="2" gui-text="Vertex distortion strength">1.0</param>
     <param name="clip_to_image" type="bool" gui-text="Clip result to image bounds">false</param>
     <effect>
         <object-type>all</object-type>

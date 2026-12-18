@@ -11,6 +11,7 @@ from inkex.units import convert_unit
 from image_helper import pil_quantize_indices, thread_pool
 from geometry_helper import points_in_poly
 from seed_helper import grid_seeds, generate_seeds
+from simplex_noise import SimplexNoise
 
 from cutter_line import CutterLine
 from cutter_voronoi import CutterVoronoi
@@ -51,7 +52,7 @@ def swirl_velocity(p, w, h, centers, strengths):
 
 
 def warp_points_swirl(P, p_centers, w, h, rng,
-               n_steps=10):
+               n_steps=10, strength=1.0):
     """Warp points with  a vortex velocity field.
     """
     if len(P) == 0:
@@ -63,7 +64,7 @@ def warp_points_swirl(P, p_centers, w, h, rng,
     n_centers = len(centers)
     signs = rng.choice([1.0, -1.0], size=n_centers)
     # high powers + low powers
-    strengths = signs * np.append(rng.uniform(0.1, 0.25, size=n_centers // 2), rng.uniform(0.02, 0.05, size=n_centers // 2))
+    strengths = strength * signs * np.append(rng.uniform(0.1, 0.25, size=n_centers // 2), rng.uniform(0.02, 0.05, size=n_centers // 2))
 
     # Integrate the flow field in n_steps small Euler steps
     step_strengths = strengths / n_steps
@@ -72,21 +73,90 @@ def warp_points_swirl(P, p_centers, w, h, rng,
         # damping on borders
         # weight = np.min((1 - np.cos(P / (w, h) * 2 * np.pi)) / 2, axis=1)
         # np.clip(weight, 0.0, 1.0, out=weight)
-        weight = np.min(1 - np.abs(P / (w, h) * 2 - 1) ** 0.5, axis=1)
 
+        weight = np.min(1 - np.abs(P / (w, h) * 2 - 1) ** 0.5, axis=1)
         P += v * weight[:,None]
         np.clip(P, [0.0, 0.0], [w, h], out=P)
     return P
 
 
-def warp_polygons_batch(polygons, img_small, bias_type, w, h, rng, vertex_distortion):
+def simplex_velocity(P, w, h, noise, scale, octaves, strength, mode="simplex"):
+    """Velocity field from the gradient of a simplex-noise scalar field.
+
+    Returns displacement per integration step (same shape as P).
+    """
+    diag = np.sqrt(w * h)
+    # Normalize to resolution-independent noise coordinates
+    x = P[:, 0] / diag
+    y = P[:, 1] / diag
+
+    if mode == "turbulence":
+        gx, gy = noise.turbulence_gradient_batch(
+            x / scale, y / scale, octaves=octaves
+        )
+    if mode == "fbm":
+        gx, gy = noise.fbm_gradient_batch(
+            x / scale, y / scale, octaves=octaves
+        )
+    else:
+        gx, gy = noise.noise_gradient_batch(
+            x / scale, y / scale
+        )
+
+    amp = strength * diag
+    v = np.column_stack([gx, gy]) * amp
+    return v
+
+
+def warp_points_simplex(P, w, h, rng, scale=1, octaves=3,
+                        strength=0.03, n_steps=10, mode="simplex", tangent=False):
+    """Integrate points along the gradient field of simplex noise.
+
+    Structurally identical to warp_points_swirl: n_steps Euler steps,
+    border damping, clip to image bounds.
+    """
+    if len(P) == 0:
+        return P
+
+    seed = int(rng.integers(0, 2**31 - 1))
+    noise = SimplexNoise(seed=seed)
+
+    step_strength = strength / n_steps
+
+    for _ in range(n_steps):
+        v = simplex_velocity(P, w, h, noise, scale, octaves, step_strength, mode)
+        if tangent:
+            v[:, 0] = -v[:, 0]
+
+        # Same border damping as swirl: taper velocity to 0 at the edges
+        weight = np.min(1 - np.abs(P / (w, h) * 2 - 1) ** 4, axis=1)
+        P += v * weight[:, None]
+
+        np.clip(P, [0.0, 0.0], [w, h], out=P)
+
+    return P
+
+
+def warp_polygons_batch(polygons, img_small, bias_type, w, h, rng, vertex_distortion, strength):
     """Warp points with  a vortex velocity field.
     """
     lengths = [len(poly) for poly in polygons]
     merged = np.concatenate(polygons)
     if vertex_distortion == 'swirl':
         centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
-        merged = warp_points_swirl(merged, centers, w, h, rng)
+        merged = warp_points_swirl(merged, centers, w, h, rng, strength=strength)
+    elif vertex_distortion == 'simplex':
+        merged = warp_points_simplex(merged, w, h, rng, strength=strength * 0.02)
+    elif vertex_distortion == 'fbm':
+        merged = warp_points_simplex(merged, w, h, rng, mode="fbm", scale=1.5, strength=strength * 0.013)
+    elif vertex_distortion == 'turbulence':
+        merged = warp_points_simplex(merged, w, h, rng, mode="turbulence", scale=0.3, strength=strength * 0.01)
+    elif vertex_distortion == 'simplex_tangent':
+        merged = warp_points_simplex(merged, w, h, rng, tangent=True, strength=strength * 0.02)
+    elif vertex_distortion == 'fbm_tangent':
+        merged = warp_points_simplex(merged, w, h, rng, tangent=True, mode="fbm", scale=1.5, strength=strength *0.015)
+    elif vertex_distortion == 'turbulence_tangent':
+        merged = warp_points_simplex(merged, w, h, rng, tangent=True, mode="turbulence", scale=0.3, strength=strength * 0.01)
     # todo simplex noise distortions
     return np.split(merged, np.cumsum(lengths)[:-1])
 
@@ -145,8 +215,10 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
         pars.add_argument("--random_seed", type=int, default=42)
         pars.add_argument("--max_dim", type=int, default=600)
         pars.add_argument("--vertex_distortion", type=str, default="none",
-            choices=["none", "swirl"],
+            choices=["none", "swirl", "simplex", "fbm", "turbulence",
+                     "simplex_tangent", "fbm_tangent", "turbulence_tangent"],
         )
+        pars.add_argument("--distortion_strength", type=float, default=1.0)
         pars.add_argument("--clip_to_image", type=inkex.Boolean, default=False)
 
     def _load_image(self, image):
@@ -249,8 +321,9 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             return
 
         vertex_distortion = self.options.vertex_distortion
+        distortion_strength = self.options.distortion_strength
         if vertex_distortion != "none":
-            polygons = warp_polygons_batch(polygons, img_small, self.options.bias_type, w, h, rng, vertex_distortion)
+            polygons = warp_polygons_batch(polygons, img_small, self.options.bias_type, w, h, rng, vertex_distortion, distortion_strength)
 
         dom_idx = dominant_palette_index_for_polygons(
             polygons, pal_indices, n_palette, w, h
