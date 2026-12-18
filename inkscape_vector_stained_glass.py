@@ -2052,8 +2052,8 @@ def hearts_cut_cells(
     return polygons
 
 
-def voronoi_group_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                         bias_type, break_ratio=0.15):
+def voronoi_maze_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                         bias_type, seeds_per_block=5, break_ratio=0.15):
     pts = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds, img_small, rng, bias_type=bias_type)
     n_seeds = len(pts)
 
@@ -2061,45 +2061,51 @@ def voronoi_group_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_
     cells = voronoi_batch(pts, rect)
 
     tris = delaunay_triangulate(pts)
-    edges = set()
+    directions = {}
     for tri in tris:
         for i in range(len(tri)):
-            edges.add((min(tri[i], tri[i - 1]), max(tri[i], tri[i - 1])))
-    edges = np.asarray(list(edges))
+            directions.setdefault(tri[i], []).append(tri[i - 1])
+            directions.setdefault(tri[i - 1], []).append(tri[i])
 
-    def _merge_cells(cella, cellb, eps=1e-9):
-        mask = np.abs(cella[:, None] - cellb[None, :]).sum(axis=-1) < eps
-        idxa, idxb = np.nonzero(mask)
-        if len(idxa) < 2 or len(idxb) < 2:
-            return None
-        
-        return convex_hull(np.concatenate([cella, cellb]))
+    for k in directions:
+        directions[k] = np.asarray(directions[k])
 
-    uf = UnionFind(n_seeds)
+    centers = np.arange(n_seeds // seeds_per_block)
 
-    order = rng.permutation(len(edges))
+    covered = np.full(n_seeds, -1) # -1 = uncovered, >= 0 are covered by centers[i]
+    covered[:len(centers)] = centers
 
-    target_removed = int(len(edges) * break_ratio)
-    removed = 0
-    for i in order:
-        if removed >= target_removed:
-            break
-        a, b = edges[i]
-        if uf.connected(a, b):
-            # Already connected -> this wall must stay (no cycles allowed).
-            continue
-        # merge connected cells
-        a = uf.find(a)
-        b = uf.find(b)
-        mc = _merge_cells(cells[a], cells[b])
-        if mc is not None:
-            cells[a] = cells[b] = mc
-            uf.union(a, b)
-            removed += 1
+    paths = [[c] for c in centers]
 
-    polygons = [cells[r] for r in uf.roots()]
-    order = np.argsort(polygon_area_batch(polygons))
-    return [polygons[i] for i in reversed(order)]
+    has_new_covered = True
+    while has_new_covered:
+        has_new_covered = False
+        for i, p in enumerate(paths):
+            if len(p) > seeds_per_block:
+                continue
+            for k in reversed(range(len(p))):
+                pos = p[k]
+                cand = directions[pos]
+                cand = cand[covered[cand] == -1]
+                if len(cand) == 0:
+                    continue
+                new_pos = rng.choice(cand)
+                p.append(new_pos)
+                covered[new_pos] = i
+                has_new_covered = True
+                break
+
+    paths = [np.asarray(p) for p in paths]
+
+    gi = np.nonzero(covered == -1)
+    for i in gi.ravel():
+        paths.append(np.asarray([i]))
+
+    polygons = []
+    for p in paths:
+        polygons.append[p[0]]
+
+    return polygons
 
 
 # ---------- Triangle-based per-cell sampling ----------
@@ -2420,7 +2426,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 bias_type=self.options.bias_type, mode="cracked"
             )
         else:
-            polygons = voronoi_batch(
+            polygons = voronoi_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=self.options.bias_type
             )
