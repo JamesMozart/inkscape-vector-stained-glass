@@ -12,7 +12,8 @@ from inkex.units import convert_unit
 from image_helper import pil_quantize_indices, same_color_components, component_representative_points_dt, simple_saliency, thread_pool
 from geometry_helper import clip_polygon_halfplane_both_batch, clip_polygon_rect, solve_linear_abc, simplify_poly, snap_points_to_rect,\
     dedupe_points, ray_polygon_intersections, polygon_area_batch, polygon_centroid_batch, voronoi_batch, delaunay_triangulate,\
-    grid_mask_to_polygon, UnionFind, clip_polygon_halfplane_crack_batch, points_in_poly, convex_hull
+    grid_mask_to_polygon, UnionFind, clip_polygon_halfplane_crack_batch, points_in_poly, convex_hull,\
+    triangle_wave, square_wave
 
 
 def _boundary_points(w, h, spacing):
@@ -1917,7 +1918,7 @@ def hearts_cut_cells(
     n_target = max(1, n_seeds)
     # --- coverage-tracking raster ---
     res = int(np.sqrt(n_target * 12))
-    res = min(256, max(64, res))
+    res = min(512, max(64, res))
     aspect = w / max(h, 1e-6)
     if aspect >= 1.0:
         gw = res
@@ -1940,7 +1941,7 @@ def hearts_cut_cells(
     steps = np.linspace(0.0, 1.0, max_steps)
     factors = 1.0 / (1.0 + 19.0 * steps)
     # factors = rng.uniform(0.5, 1.5, size=max_seeds)
-    overlap_times = 1.6
+    overlap_times = 1.9
     r_unit = overlap_times * np.sqrt((w * h) / factors[:n_target].sum() / np.pi)
     r_seq = r_unit * factors
 
@@ -1968,26 +1969,17 @@ def hearts_cut_cells(
             return (1.25 - 0.5 * np.cos(4.0 * theta)) * (1.0 - 0.5 * np.cos(theta + jitter))
         elif output_mode == "shuliken":
             sign = np.where(jitter < 0.0, -1.0, 1.0)
-            wave_len = 2.0 * np.pi / 4.0
-            threshold = 0.75
-            amp = (sign * theta) % wave_len / wave_len - threshold
-            amp /= np.where(amp < 0.0, -threshold, (1.0 - threshold))
+            amp = triangle_wave((sign * theta), 2.0 * np.pi / 4.0, 0.75)
             amp2 = 0.1 + np.abs(jitter) ** 2 * 0.4
             return (amp2 + amp * (1.0 - amp2)) * 2.2
         elif output_mode == "gears":
-            wave_len = 2.0 * np.pi / 6.0
-            threshold = 0.35 + 0.1 * jitter
-            amp = np.where(theta % wave_len / wave_len - threshold < 0.0, 0.0, 1.0)
+            amp = square_wave(theta, 2.0 * np.pi / 6.0, 0.35 + 0.1 * jitter)
             return 1.0 + 0.35 * amp
         elif output_mode == "maples":
             sign = np.where(jitter < 0.0, -1.0, 1.0)
-            wave_len = 2.0 * np.pi / 6.0
-            threshold = 0.75
-            amp = (sign * theta) % wave_len / wave_len - threshold
-            amp /= np.where(amp < 0.0, -threshold, (1.0 - threshold))
+            amp = triangle_wave((sign * theta), 2.0 * np.pi / 6.0, 0.75)
             amp2 = 0.2 + np.abs(jitter) ** 2 * 0.3
-            jitter *= np.pi
-            distor = 1.0 - np.cos(theta + jitter) / 2.0
+            distor = 1.0 - np.cos(theta + jitter * np.pi) / 2.0
             return (amp2 + amp * (1.0 - amp2)) * 2.2 * distor
         # todo feathers
 
@@ -2001,7 +1993,7 @@ def hearts_cut_cells(
         dy = GY - c[1]
         dist = np.hypot(dx, dy)
         theta = np.arctan2(dy, dx)
-        new_covered = dist < r_seq[l_seeds] * _heart_fun(theta + seed_angels[l_seeds], asymmetric_jitters[l_seeds])
+        new_covered = dist + 2 < r_seq[l_seeds] * _heart_fun(theta + seed_angels[l_seeds], asymmetric_jitters[l_seeds])
         np.logical_or(covered, new_covered, out=covered)
         seeds[l_seeds] = c
         l_seeds += 1
@@ -2372,7 +2364,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                 bias_type=self.options.bias_type, seeds_per_block=15, output_walls=True
             )
         elif cell_shape == "tetris":
-            seeds_per_block = 5
+            seeds_per_block = 4
             polygons = tetris_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds * seeds_per_block, manual_seeds, rng,
                 bias_type=self.options.bias_type, seeds_per_block=seeds_per_block
