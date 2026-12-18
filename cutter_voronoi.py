@@ -193,7 +193,7 @@ def min_enclosing_ellipse_polygon_batch(polys, n_sides=12, rng=None, jitter_type
     return out[~bad]
 
 def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                         bias_type, output_shape=None, warp_polygons=False):
+                         bias_type, output_shape=None):
     seeds = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, n_seeds, img_small, rng, bias_type=bias_type)
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
 
@@ -211,11 +211,6 @@ def voronoi_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
     elif output_shape == "biscuit":
         n_seg = 36
         polygons = min_enclosing_ellipse_polygon_batch(polygons, n_seg, rng, jitter_type="biscuit")
-
-    
-    if warp_polygons:
-        centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
-        polygons = warp_polygons_batch(polygons, centers, w, h, rng)
 
     return polygons
 
@@ -472,7 +467,7 @@ def flowers_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds,
 
 
 def flowers_soft_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                    bias_type, warp_polygons=False):
+                    bias_type):
     is_manual_seed = len(manual_seeds) > 0
     seeds = manual_seeds if is_manual_seed else generate_seeds(w, h, rng.integers(1, 5, endpoint=True), img_small, rng, bias_type)
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
@@ -499,88 +494,7 @@ def flowers_soft_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_s
     final_seeds = dedupe_points(np.concatenate(final_seeds), eps=2)       
     final_polys = voronoi_batch(final_seeds, rect)
 
-    if warp_polygons:
-        centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
-        final_polys = warp_polygons_batch(final_polys, centers, w, h, rng)
-
     return final_polys
-
-
-# river
-def swirl_velocity(p, w, h, centers, strengths):
-    """Sum of point vortices -> tangential velocity field.
-    """
-    v = np.zeros_like(p, dtype=np.float64)
-    rwh = np.sqrt(w * h)
-    for c_n, g in zip(centers, strengths):
-        c = c_n * (w, h)
-        d = p - c
-        r = np.hypot(d[:,0], d[:,1])
-        # u = d / r[:,None]
-        # v[:,0] += -g * rwh * u[:,1]
-        # v[:,1] += g * rwh * u[:,0]
-        theta = np.zeros_like(r, dtype=np.float64)
-        mask = r > 1e-6
-        theta[mask] = g * rwh / r[mask]
-        c, s = np.cos(theta), np.sin(theta)
-        x, y = d[:, 0], d[:, 1]
-        d_next = np.column_stack([x * c - y * s, x * s + y * c])
-        v += d_next - d
-    return v
-
-
-def warp_points(P, p_centers, w, h, rng,
-               n_steps=10):
-    """Warp points with  a vortex velocity field.
-    """
-    if len(P) == 0:
-        return P
-
-    # add some low power jittering centers
-    centers_low = grid_seeds(w, h, len(p_centers))
-    centers = np.vstack([p_centers, centers_low]) / (w, h)
-    n_centers = len(centers)
-    signs = rng.choice([1.0, -1.0], size=n_centers)
-    # high powers + low powers
-    strengths = signs * np.append(rng.uniform(0.1, 0.25, size=n_centers // 2), rng.uniform(0.02, 0.05, size=n_centers // 2))
-
-    # Integrate the flow field in n_steps small Euler steps
-    step_strengths = strengths / n_steps
-    for _ in range(n_steps):
-        v = swirl_velocity(P, w, h, centers, step_strengths)
-        # damping on borders
-        # weight = np.min((1 - np.cos(P / (w, h) * 2 * np.pi)) / 2, axis=1)
-        # np.clip(weight, 0.0, 1.0, out=weight)
-        weight = np.min(1 - np.abs(P / (w, h) * 2 - 1) ** 0.5, axis=1)
-
-        P += v * weight[:,None]
-        np.clip(P, [0.0, 0.0], [w, h], out=P)
-    return P
-
-
-def warp_polygons_batch(polygons, centers, w, h, rng):
-    lengths = [len(poly) for poly in polygons]
-    merged = np.concatenate(polygons)
-    merged = warp_points(merged, centers, w, h, rng)
-    return np.split(merged, np.cumsum(lengths)[:-1])
-
-
-def river_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                    bias_type):
-    # double n_seeds then kick out poly out of range after wrap
-    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
-    seeds = generate_seeds(w, h, n_seeds, img_small, rng, bias_type=bias_type)
-
-    polygons = voronoi_batch(seeds, rect)
-
-    if len(manual_seeds) > 0:
-        centers = manual_seeds
-    else:
-        centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
-    
-    polygons = warp_polygons_batch(polygons, centers, w, h, rng)
-
-    return polygons
 
 
 def voronoi_maze_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
@@ -652,8 +566,8 @@ def voronoi_maze_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_s
 
 # ----------- exports -------------
 class CutterVoronoi:
-    CELL_SHAPES = ["voronoi", "flowers", "flowers_soft", "river", "flowers_in_river",
-                   "pebbles", "pebbles_in_river", "awns", "crusaders",
+    CELL_SHAPES = ["voronoi", "flowers", "flowers_soft",
+                   "pebbles", "awns", "crusaders",
                    "crystals", "voronoi_maze", "poster_wall", "biscuits", "rampart"]
 
     @classmethod
@@ -684,16 +598,6 @@ class CutterVoronoi:
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=bias_type
             )
-        elif cell_shape == "river":
-            polygons = river_cut_cells(
-                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                bias_type=bias_type
-            )
-        elif cell_shape == "flowers_in_river":
-            polygons = flowers_soft_cut_cells(
-                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                bias_type=bias_type, warp_polygons=True
-            )
         elif cell_shape == "crystals":
             polygons = crystals_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
@@ -708,11 +612,6 @@ class CutterVoronoi:
             polygons = voronoi_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=bias_type, output_shape="ellipse"
-            )
-        elif cell_shape == "pebbles_in_river":
-            polygons = voronoi_cut_cells(
-                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
-                bias_type=bias_type, output_shape="ellipse", warp_polygons=True
             )
         elif cell_shape == "awns":
             polygons = awns_cut_cells(

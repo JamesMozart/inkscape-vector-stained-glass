@@ -14,7 +14,7 @@ fully editable.
 ![Example output](example_slash.png)
 **Flowers (larger number of seeds for better detail)**
 ![Example output](example_flower.png)
-**River (Swirls)**
+**Voronoi with River swirl distortion**
 ![Example output](example_river.png)
 **Metro (rectangular tiling, delete some cells to open some windows on it)**
 ![Example output](example_metro.png)
@@ -118,8 +118,8 @@ Open **Extensions → Render → Vector Stained Glass**.
 | `random_seed`  | int    | `42`      | RNG seed for reproducible results.                                                              |
 | `blur_size`    | int    | `0`       | Median pre-processing blur size in pixels (0 disables). Forced to odd values.                   |
 | `max_dim`      | int    | `300`     | Max dimension (px) of the downscaled copy used for processing (16–1080).                        |
-| `clip_to_image`      | bool    | `False`     | clip the whole result to the image bounds
-        if self.options.clip_to_image:                        |
+| `clip_to_image`      | bool    | `False`     | clip the whole result to the image bounds |
+| `vertex_distortion`      | str    | `none`     | apply distortion to polygon after generation: `swirl` |
 
 ## License
 

@@ -3,7 +3,7 @@
     <name>Vector Stained Glass</name>
     <id>com.example.inkscapevectorstainedglass</id>
     <label>Select a bitmap image on the canvas first, then apply.</label>
-    <label>If additional non-image elements are selected, their centers are used as manual seeds instead of random generated seeds, best for Cell shape: Flowers, River.</label>
+    <label>If additional non-image elements are selected, their centers are used as manual seeds instead of random generated seeds.</label>
     <label>For Splinters, Glass Facade, the first 2 manual seeds are used as directional guide line.</label>
     <param name="cell_shape" type="optiongroup" appearance="combo"
        gui-text="Cell shape:">
@@ -21,11 +21,8 @@
         <option value="glass_facade2">Glass Facade (cracked)</option>
         <option value="flowers">Flowers</option>
         <option value="flowers_soft">Flowers (soft edges)</option>
-        <option value="river">River</option>
-        <option value="flowers_in_river">Flowers in river</option>
         <option value="poster_wall">Poster wall</option>
         <option value="pebbles">Pebbles</option>
-        <option value="pebbles_in_river">Pebbles in river</option>
         <option value="bubbles">Bubbles</option>
         <option value="folding_fans">Folding Fans</option>
         <option value="folding_fans2">Folding Fans (split face)</option>
@@ -57,6 +54,11 @@
     <param name="max_dim" type="int"
        min="16" max="1080"
            gui-text="Processing resolution (px, set it higher for 1000+ seeds)">300</param>
+    <param name="vertex_distortion" type="optiongroup" appearance="combo"
+       gui-text="Vertex distortion">
+        <option value="none">None</option>
+        <option value="swirl">River swirls</option>
+    </param>
     <param name="clip_to_image" type="bool" gui-text="Clip result to image bounds">false</param>
     <effect>
         <object-type>all</object-type>
