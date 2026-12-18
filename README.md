@@ -9,21 +9,21 @@ into panes of color outlined in dark lead, each tinted from the original
 so the whole composition stays intact. Pure vector, infinitely scalable,
 fully editable.
 
-![Example output](example.png)
+![Example output](example/example.png)
 **Slash Dimension (knife cut)**
-![Example output](example_slash.png)
+![Example output](example/example_slash.png)
 **Flowers (larger number of seeds for better detail)**
-![Example output](example_flower.png)
+![Example output](example/example_flower.png)
 **Voronoi with River swirl distortion**
-![Example output](example_river.png)
+![Example output](example/example_river.png)
 **Metro (rectangular tiling, delete some cells to open some windows on it)**
-![Example output](example_metro.png)
+![Example output](example/example_metro.png)
 **Splinters**
-![Example output](example_splinters.png)
+![Example output](example/example_splinters.png)
 **Crystals (faceted shards radiating from focal points)**
-![Example output](example_crystals.png)
+![Example output](example/example_crystals.png)
 **Poster wall**
-![Example output](example_poster_wall.png)
+![Example output](example/example_poster_wall.png)
 
 ## Features
 
