@@ -13,17 +13,15 @@ def _metro_score_grid(img_small, rng, gw, gh, bias_type):
     - 'brightness' : brighter pixels -> high score -> bigger tiles
     - else         : random uniform score
     """
-    weights = seed_weights(img_small, rng, bias_type)
+    weights = seed_weights(img_small, rng, bias_type, reverse_weight=True)
     if weights is None:
         return rng.uniform(size=(gh, gw))
-    weights /= weights.max()
-    raw = 1.0 - weights
 
     # Downsample to grid resolution with block mean (crop to multiple of gw/gh)
-    hh, ww = raw.shape
+    hh, ww = weights.shape
     ys = (np.arange(gh + 1) * hh / gh).astype(np.int64); ys[-1] = hh
     xs = (np.arange(gw + 1) * ww / gw).astype(np.int64); xs[-1] = ww
-    sums = np.add.reduceat(np.add.reduceat(raw, ys[:-1], axis=0), xs[:-1], axis=1)
+    sums = np.add.reduceat(np.add.reduceat(weights, ys[:-1], axis=0), xs[:-1], axis=1)
     counts = np.outer(np.diff(ys), np.diff(xs))
     scores = sums / np.maximum(counts, 1)
     # norm
@@ -188,12 +186,7 @@ def metro_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, m
         return []
     ratio = (w / gw, h / gh)
     polys = [
-        np.array([
-            [xi, yi],
-            [xi + wi, yi],
-            [xi + wi, yi + hi],
-            [xi, yi + hi],
-        ], dtype=np.float64) * ratio
+        grid_mask_to_polygon(*np.meshgrid(np.arange(xi, xi + wi), np.arange(yi, yi + hi))) * ratio
         for (xi, yi, wi, hi) in placed
     ]
     

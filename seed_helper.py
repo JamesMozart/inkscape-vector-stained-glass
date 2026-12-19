@@ -76,7 +76,7 @@ def seed_edge_map(gray):
     return e / mx if mx > 0 else e
 
 
-def seed_weights(img_small, rng, bias_type):
+def seed_weights(img_small, rng, bias_type, reverse_weight=False):
     weights = None
     if bias_type == 'edges':
         gray = np.array(img_small.convert("L"), dtype=np.float64)
@@ -88,10 +88,15 @@ def seed_weights(img_small, rng, bias_type):
     elif bias_type == 'saliency':
         weights = simple_saliency(img_small.convert("L"))
 
+    if reverse_weight:
+        flat_weights = weights.ravel()
+        order = np.argsort(flat_weights)
+        flat_weights[order] = flat_weights[order[::-1]]
+
     return weights
 
-def generate_seeds(w, h, n_seeds, img_small, rng, bias_type):
-    weights = seed_weights(img_small, rng, bias_type)
+def generate_seeds(w, h, n_seeds, img_small, rng, bias_type, reverse_weight=False):
+    weights = seed_weights(img_small, rng, bias_type, reverse_weight)
 
     if weights is not None:
         prob = weights.ravel()
