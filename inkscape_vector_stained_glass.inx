@@ -2,71 +2,91 @@
 <inkscape-extension xmlns="http://www.inkscape.org/namespace/inkscape/extension">
     <name>Vector Stained Glass</name>
     <id>com.example.inkscapevectorstainedglass</id>
-    <label>Select a bitmap image on the canvas first, then apply.</label>
-    <label>If additional non-image elements are selected, their centers are used as manual seeds instead of random generated seeds.</label>
-    <label>For Splinters, Glass Facade, the first 2 manual seeds are used as directional guide line.</label>
-    <param name="cell_shape" type="optiongroup" appearance="combo"
-       gui-text="Cell shape:">
-        <option value="voronoi">Voronoi (cracked glass)</option>
-        <option value="triangles">Triangles (Delaunay)</option>
-        <option value="quads">Quads (merged Delaunay)</option>
-        <option value="knife_cut">Knife cut (Slash Dimension)</option>
-        <option value="metro">Metro</option>
-        <option value="maze">Maze</option>
-        <option value="tetris">Tetris</option>
-        <option value="splinters">Splinters</option>
-        <option value="splinters2">Splinters (blocky)</option>
-        <option value="splinters3">Splinters (sharp)</option>
-        <option value="glass_facade">Glass Facade</option>
-        <option value="glass_facade2">Glass Facade (cracked)</option>
-        <option value="flowers">Flowers</option>
-        <option value="flowers_soft">Flowers (soft edges)</option>
-        <option value="poster_wall">Poster wall</option>
-        <option value="pebbles">Pebbles</option>
-        <option value="bubbles">Bubbles</option>
-        <option value="folding_fans">Folding Fans</option>
-        <option value="folding_fans2">Folding Fans (split face)</option>
-        <option value="hearts">Hearts</option>
-        <option value="hearts2">Hearts (asymmetric leaf shape)</option>
-        <option value="butterflies">Butterflies</option>
-        <option value="shuliken">Shuliken</option>
-        <option value="maples">Maples</option>
-        <option value="gears">Gears</option>
-        <option value="biscuits">Biscuits</option>
-        <option value="awns">Awns</option>
-        <option value="crusaders">Crusaders</option>
-        <option value="rampart">Rampart</option>
-        <option value="crystals">Crystals</option>
-        <option value="voronoi_maze">Voronoi Maze</option>
+    <param name="tab" type="notebook">
+        <page name="settings" gui-text="Settings">
+            <param name="cell_shape" type="optiongroup" appearance="combo"
+            gui-text="Cell shape:">
+                <option value="voronoi">Voronoi (cracked glass)</option>
+                <option value="triangles">Triangles (Delaunay)</option>
+                <option value="quads">Quads (merged Delaunay)</option>
+                <option value="knife_cut">Knife cut (Slash Dimension)</option>
+                <option value="metro">Metro</option>
+                <option value="maze">Maze</option>
+                <option value="tetris">Tetris</option>
+                <option value="splinters">Splinters</option>
+                <option value="splinters2">Splinters (blocky)</option>
+                <option value="splinters3">Splinters (sharp)</option>
+                <option value="glass_facade">Glass Facade</option>
+                <option value="glass_facade2">Glass Facade (cracked)</option>
+                <option value="flowers">Flowers</option>
+                <option value="flowers_soft">Flowers (soft edges)</option>
+                <option value="poster_wall">Poster wall</option>
+                <option value="pebbles">Pebbles</option>
+                <option value="bubbles">Bubbles</option>
+                <option value="folding_fans">Folding Fans</option>
+                <option value="folding_fans2">Folding Fans (split face)</option>
+                <option value="hearts">Hearts</option>
+                <option value="hearts2">Hearts (asymmetric leaf shape)</option>
+                <option value="butterflies">Butterflies</option>
+                <option value="shuliken">Shuliken</option>
+                <option value="maples">Maples</option>
+                <option value="gears">Gears</option>
+                <option value="biscuits">Biscuits</option>
+                <option value="awns">Awns</option>
+                <option value="crusaders">Crusaders</option>
+                <option value="rampart">Rampart</option>
+                <option value="crystals">Crystals</option>
+                <option value="voronoi_maze">Voronoi Maze</option>
+            </param>
+            <hbox>
+                <vbox>
+                    <param name="n_colors" type="int" min="4" max="32" gui-text="Palette colors">12</param>
+                    <param name="n_seeds" type="int" min="4" max="5000" gui-text="Number of seeds">600</param>
+                </vbox>
+                <spacer size="expand"/>
+                <vbox>
+                    <param name="bias_type" type="optiongroup" appearance="combo"
+                    gui-text="Bias seeds by:">
+                        <option value="none">None</option>
+                        <option value="edges">Edges</option>
+                        <option value="brightness">Brightness</option>
+                        <option value="saliency">Saliency</option>
+                    </param>
+                    <param name="random_seed" type="int" gui-text="Random seed" min="1" max="2147483647">42</param>
+                </vbox>
+            </hbox>
+            <param name="blur_size" type="int" min="0" max="10" gui-text="Pre-processing blur size">0</param>
+            <param name="max_dim" type="int"
+            min="16" max="1080"
+                gui-text="Processing resolution (px, set it higher for 1000+ seeds)">300</param>
+            <param name="vertex_distortion" type="optiongroup" appearance="combo"
+            gui-text="Vertex distortion type">
+                <option value="none">None</option>
+                <option value="swirl">River swirls</option>
+                <option value="simplex">Simplex noise</option>
+                <option value="fbm">Fractal noise</option>
+                <option value="turbulence">Turbulence</option>
+                <option value="simplex_tangent">Simplex noise (tangent)</option>
+                <option value="fbm_tangent">Fractal noise (tangent)</option>
+                <option value="turbulence_tangent">Turbulence (tangent)</option>
+            </param>
+            <hbox>
+                <param name="distortion_strength" type="float" min="0" max="1000" precision="2" gui-text="Distortion strength">1.0</param>
+                <spacer size="expand"/>
+                <param name="noise_scale" type="float" min="0" max="1000" precision="1" gui-text="Distortion noise scale">1.0</param>
+            </hbox>
+            <hbox>
+                <param name="clip_to_image" type="bool" gui-text="Clip result to image bounds">false</param>
+                <spacer size="expand"/>
+                <param name="stroke_width" type="float" min="0.5" max="10" gui-text="Lead line width">2.0</param>
+            </hbox>
+        </page>
+        <page name="help" gui-text="Help">
+            <label xml:space="preserve">Select a bitmap image on the canvas first, then apply.
+If additional non-image elements are selected, their centers are used as manual seeds instead of random generated seeds.
+For Splinters, Glass Facade, the first 2 manual seeds are used as directional guide line.</label>
+        </page>
     </param>
-    <param name="n_colors" type="int" min="4" max="32" gui-text="Palette colors">12</param>
-    <param name="n_seeds" type="int" min="4" max="5000" gui-text="Number of seeds">600</param>
-    <param name="stroke_width" type="float" min="0.5" max="10" gui-text="Lead line width">2.0</param>
-    <param name="bias_type" type="optiongroup" appearance="combo"
-       gui-text="Bias seeds by:">
-        <option value="none">None</option>
-        <option value="edges">Edges</option>
-        <option value="brightness">Brightness</option>
-        <option value="saliency">Saliency</option>
-    </param>
-    <param name="random_seed" type="int" gui-text="Random seed" min="1" max="2147483647">42</param>
-    <param name="blur_size" type="int" min="0" max="10" gui-text="Pre-processing blur size">0</param>
-    <param name="max_dim" type="int"
-       min="16" max="1080"
-           gui-text="Processing resolution (px, set it higher for 1000+ seeds)">300</param>
-    <param name="vertex_distortion" type="optiongroup" appearance="combo"
-       gui-text="Vertex distortion type">
-        <option value="none">None</option>
-        <option value="swirl">River swirls</option>
-        <option value="simplex">Simplex noise</option>
-        <option value="fbm">Fractal noise</option>
-        <option value="turbulence">Turbulence</option>
-        <option value="simplex_tangent">Simplex noise (tangent)</option>
-        <option value="fbm_tangent">Fractal noise (tangent)</option>
-        <option value="turbulence_tangent">Turbulence (tangent)</option>
-    </param>
-    <param name="distortion_strength" type="float" min="0" max="1000" precision="2" gui-text="Vertex distortion strength">1.0</param>
-    <param name="clip_to_image" type="bool" gui-text="Clip result to image bounds">false</param>
     <effect>
         <object-type>all</object-type>
         <effects-menu>

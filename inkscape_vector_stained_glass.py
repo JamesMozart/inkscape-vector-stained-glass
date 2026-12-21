@@ -92,15 +92,15 @@ def simplex_velocity(P, w, h, noise, scale, octaves, strength, mode="simplex"):
 
     if mode == "turbulence":
         gx, gy = noise.turbulence_gradient_batch(
-            x / scale, y / scale, octaves=octaves
+            x * scale, y * scale, octaves=octaves
         )
     if mode == "fbm":
         gx, gy = noise.fbm_gradient_batch(
-            x / scale, y / scale, octaves=octaves
+            x * scale, y * scale, octaves=octaves
         )
     else:
         gx, gy = noise.noise_gradient_batch(
-            x / scale, y / scale
+            x * scale, y * scale
         )
 
     amp = strength * diag
@@ -121,7 +121,7 @@ def warp_points_simplex(P, w, h, rng, scale=1, octaves=3,
     seed = int(rng.integers(0, 2**31 - 1))
     noise = SimplexNoise(seed=seed)
 
-    step_strength = strength / n_steps
+    step_strength = strength / n_steps / np.sqrt(w * h) * 4.0
 
     for _ in range(n_steps):
         v = simplex_velocity(P, w, h, noise, scale, octaves, step_strength, mode)
@@ -137,7 +137,7 @@ def warp_points_simplex(P, w, h, rng, scale=1, octaves=3,
     return P
 
 
-def warp_polygons_batch(polygons, img_small, bias_type, w, h, rng, vertex_distortion, strength):
+def warp_polygons_batch(polygons, img_small, bias_type, w, h, rng, vertex_distortion, strength, noise_scale):
     """Warp points with  a vortex velocity field.
     """
     lengths = [len(poly) for poly in polygons]
@@ -146,17 +146,17 @@ def warp_polygons_batch(polygons, img_small, bias_type, w, h, rng, vertex_distor
         centers = generate_seeds(w, h, rng.integers(1, 3, endpoint=True), img_small, rng, bias_type)
         merged = warp_points_swirl(merged, centers, w, h, rng, strength=strength)
     elif vertex_distortion == 'simplex':
-        merged = warp_points_simplex(merged, w, h, rng, strength=strength * 0.02)
+        merged = warp_points_simplex(merged, w, h, rng, strength=strength, scale=noise_scale)
     elif vertex_distortion == 'fbm':
-        merged = warp_points_simplex(merged, w, h, rng, mode="fbm", scale=1.5, strength=strength * 0.013)
+        merged = warp_points_simplex(merged, w, h, rng, mode="fbm", strength=strength, scale=noise_scale)
     elif vertex_distortion == 'turbulence':
-        merged = warp_points_simplex(merged, w, h, rng, mode="turbulence", scale=0.3, strength=strength * 0.01)
+        merged = warp_points_simplex(merged, w, h, rng, mode="turbulence", strength=strength, scale=noise_scale)
     elif vertex_distortion == 'simplex_tangent':
-        merged = warp_points_simplex(merged, w, h, rng, tangent=True, strength=strength * 0.02)
+        merged = warp_points_simplex(merged, w, h, rng, tangent=True, strength=strength, scale=noise_scale)
     elif vertex_distortion == 'fbm_tangent':
-        merged = warp_points_simplex(merged, w, h, rng, tangent=True, mode="fbm", scale=1.5, strength=strength *0.015)
+        merged = warp_points_simplex(merged, w, h, rng, tangent=True, mode="fbm", strength=strength, scale=noise_scale)
     elif vertex_distortion == 'turbulence_tangent':
-        merged = warp_points_simplex(merged, w, h, rng, tangent=True, mode="turbulence", scale=0.3, strength=strength * 0.01)
+        merged = warp_points_simplex(merged, w, h, rng, tangent=True, mode="turbulence", strength=strength, scale=noise_scale)
     # todo simplex noise distortions
     return np.split(merged, np.cumsum(lengths)[:-1])
 
@@ -219,6 +219,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
                      "simplex_tangent", "fbm_tangent", "turbulence_tangent"],
         )
         pars.add_argument("--distortion_strength", type=float, default=1.0)
+        pars.add_argument("--noise_scale", type=float, default=1.0)
         pars.add_argument("--clip_to_image", type=inkex.Boolean, default=False)
 
     def _load_image(self, image):
@@ -322,8 +323,9 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
 
         vertex_distortion = self.options.vertex_distortion
         distortion_strength = self.options.distortion_strength
+        noise_scale = self.options.noise_scale
         if vertex_distortion != "none":
-            polygons = warp_polygons_batch(polygons, img_small, self.options.bias_type, w, h, rng, vertex_distortion, distortion_strength)
+            polygons = warp_polygons_batch(polygons, img_small, self.options.bias_type, w, h, rng, vertex_distortion, distortion_strength, noise_scale)
 
         dom_idx = dominant_palette_index_for_polygons(
             polygons, pal_indices, n_palette, w, h
