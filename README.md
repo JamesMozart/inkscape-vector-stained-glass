@@ -1,6 +1,6 @@
 # Inkscape Vector Stained Glass
 
-![Example output](example_butterflies.png)
+![Example output](example/example_butterflies.png)
 
 Turn a photo into a handmade stained-glass window: pick an image, choose
 how it gets cut — organic shards, sharp triangles, knife slashes,
