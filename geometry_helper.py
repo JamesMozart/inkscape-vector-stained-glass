@@ -453,20 +453,18 @@ def voronoi_batch(seeds, rect, selected_seeds_idx=None, weights=None):
     return polygons
 
 
-# ---------- Bowyer-Watson Delaunay triangulation (numpy only) ----------
-
 def delaunay_triangulate(points):
-    """Bowyer-Watson incremental Delaunay triangulation.
+    """Bowyer-Watson incremental Delaunay triangulation (vectorized inner steps).
 
     points : (N, 2) float array
-    returns: list of (i, j, k) index triples into points (counter-clockwise)
+    returns: (M, 3) int array of CCW index triples into points
     """
     pts = np.asarray(points, dtype=np.float64)
     n = len(pts)
     if n < 3:
-        return []
+        return np.empty((0, 3), dtype=np.int64)
 
-    # Super-triangle enclosing all points
+    # ---- Super-triangle enclosing all points --------------------------------
     min_xy = pts.min(axis=0)
     max_xy = pts.max(axis=0)
     center = (min_xy + max_xy) / 2.0
@@ -478,64 +476,108 @@ def delaunay_triangulate(points):
     ])
     all_pts = np.vstack([pts, st])
 
-    def circumcircle(p1, p2, p3):
-        """Return (cx, cy, r2) of circumcircle. Degenerate -> r2 = -inf."""
-        ax, ay = p1
-        bx, by = p2
-        cx_, cy_ = p3
+    # ---- Precompute circumcircle data in vectorized form --------------------
+    # For a triangle (a,b,c) with CCW orientation, a point p is strictly
+    # inside its circumcircle iff the 3x3 orient2d-style determinant > 0.
+    # We keep triangles in a growing numpy array and recompute the predicate
+    # for all triangles at once each insertion.
+    #
+    # tri: (M, 3) int  -- current triangulation (indices into all_pts)
+    tri = np.array([[n, n + 1, n + 2]], dtype=np.int64)
+
+    # Precompute circumcircle center & r^2 for all current triangles.
+    def circumcircles(tri_arr, P):
+        """Vectorized circumcircle for (M,3) triangles. Returns (cx, cy, r2)."""
+        a = P[tri_arr[:, 0]]
+        b = P[tri_arr[:, 1]]
+        c = P[tri_arr[:, 2]]
+        ax, ay = a[:, 0], a[:, 1]
+        bx, by = b[:, 0], b[:, 1]
+        cx_, cy_ = c[:, 0], c[:, 1]
         d = 2.0 * (ax * (by - cy_) + bx * (cy_ - ay) + cx_ * (ay - by))
-        if abs(d) < 1e-12:
-            return 0.0, 0.0, -np.inf
+        # Degenerate triangles -> mark with -inf radius
+        safe = np.abs(d) > 1e-12
+        d_safe = np.where(safe, d, 1.0)
         ux = ((ax * ax + ay * ay) * (by - cy_) +
               (bx * bx + by * by) * (cy_ - ay) +
-              (cx_ * cx_ + cy_ * cy_) * (ay - by)) / d
+              (cx_ * cx_ + cy_ * cy_) * (ay - by)) / d_safe
         uy = ((ax * ax + ay * ay) * (cx_ - bx) +
               (bx * bx + by * by) * (ax - cx_) +
-              (cx_ * cx_ + cy_ * cy_) * (bx - ax)) / d
+              (cx_ * cx_ + cy_ * cy_) * (bx - ax)) / d_safe
         r2 = (ax - ux) ** 2 + (ay - uy) ** 2
+        r2 = np.where(safe, r2, -np.inf)
         return ux, uy, r2
 
-    # Start with super-triangle
-    tri = [(n, n + 1, n + 2)]
-    cc = [circumcircle(all_pts[n], all_pts[n + 1], all_pts[n + 2])]
+    ux, uy, r2 = circumcircles(tri, all_pts)
+
+    # Scale-aware tolerance for "inside circumcircle"
+    scale = max(span, 1.0)
+    eps = 1e-12 * scale * scale
 
     for pi in range(n):
         p = all_pts[pi]
-        bad = []
-        for ti, (ux, uy, r2) in enumerate(cc):
-            if r2 > 0 and (p[0] - ux) ** 2 + (p[1] - uy) ** 2 < r2 - 1e-9:
-                bad.append(ti)
-        if not bad:
+
+        # ---- Vectorized: which triangles are "bad" (circle contains p)? ----
+        dist2 = (p[0] - ux) ** 2 + (p[1] - uy) ** 2
+        bad_mask = (r2 > 0) & (dist2 < r2 - eps)
+        bad_idx = np.flatnonzero(bad_mask)
+        if bad_idx.size == 0:
             continue
 
-        # Boundary edges of the cavity (edges appearing exactly once)
-        edge_count = {}
-        for ti in bad:
-            a, b, c = tri[ti]
-            for e in ((a, b), (b, c), (c, a)):
-                key = (min(e), max(e))
-                if key in edge_count:
-                    edge_count[key][1] += 1
-                else:
-                    edge_count[key] = [e, 1]
-        boundary = [v[0] for v in edge_count.values() if v[1] == 1]
+        # ---- Vectorized: cavity boundary = edges appearing exactly once ----
+        bad_tris = tri[bad_idx]                       # (K, 3)
+        edges = np.concatenate([
+            bad_tris[:, [0, 1]],
+            bad_tris[:, [1, 2]],
+            bad_tris[:, [2, 0]],
+        ], axis=0)                                    # (3K, 2)
+        # canonicalize edge direction (smaller index first)
+        e_min = np.minimum(edges[:, 0], edges[:, 1])
+        e_max = np.maximum(edges[:, 0], edges[:, 1])
+        canon = np.stack([e_min, e_max], axis=1)
+        # unique rows + counts
+        _, inv, counts = np.unique(canon, axis=0,
+                                   return_inverse=True, return_counts=True)
+        keep = counts[inv] == 1                       # boolean per edge
+        boundary = edges[keep]                        # (B, 2), original dir
 
-        # Remove bad trianglesfor id in uf.components()
-        for ti in sorted(bad, reverse=True):
-            tri.pop(ti)
-            cc.pop(ti)
+        # ---- Drop bad triangles (vectorized mask) --------------------------
+        keep_tri = np.ones(len(tri), dtype=bool)
+        keep_tri[bad_idx] = False
+        tri = tri[keep_tri]
+        ux = ux[keep_tri]
+        uy = uy[keep_tri]
+        r2 = r2[keep_tri]
 
-        # Re-triangulate cavity with new point
-        for (a, b) in boundary:
-            tri.append((a, b, pi))
-            cc.append(circumcircle(all_pts[a], all_pts[b], all_pts[pi]))
+        # ---- Add new triangles (a, b, pi) for each boundary edge -----------
+        if boundary.shape[0]:
+            new_tris = np.column_stack([
+                boundary[:, 0], boundary[:, 1],
+                np.full(boundary.shape[0], pi, dtype=np.int64),
+            ])
+            # Orient each new triangle CCW (swap a,b if orient2d < 0)
+            a_xy = all_pts[new_tris[:, 0]]
+            b_xy = all_pts[new_tris[:, 1]]
+            c_xy = all_pts[new_tris[:, 2]]
+            orient = ((b_xy[:, 0] - a_xy[:, 0]) * (c_xy[:, 1] - a_xy[:, 1]) -
+                      (b_xy[:, 1] - a_xy[:, 1]) * (c_xy[:, 0] - a_xy[:, 0]))
+            flip = orient < 0
+            if flip.any():
+                new_tris[flip, 0], new_tris[flip, 1] = (
+                    new_tris[flip, 1].copy(), new_tris[flip, 0].copy()
+                )
+            tri = np.vstack([tri, new_tris])
 
-    # Drop triangles touching super-triangle vertices
-    result = []
-    for (a, b, c) in tri:
-        if a >= n or b >= n or c >= n:
-            continue
-        result.append((a, b, c))
+            # Recompute circumcircles only for the newly added triangles and
+            # concatenate (old ones are still valid).
+            nux, nuy, nr2 = circumcircles(new_tris, all_pts)
+            ux = np.concatenate([ux, nux])
+            uy = np.concatenate([uy, nuy])
+            r2 = np.concatenate([r2, nr2])
+
+    # ---- Drop triangles touching super-triangle vertices --------------------
+    mask = np.all(tri < n, axis=1)
+    result = tri[mask]
     return result
 
 
