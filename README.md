@@ -1,6 +1,6 @@
 # Inkscape Vector Stained Glass
 
-![Example output](example_butterflies.png)
+![Example output](example/example_butterflies.png)
 
 Turn a photo into a handmade stained-glass window: pick an image, choose
 how it gets cut — organic shards, sharp triangles, knife slashes,
@@ -119,7 +119,9 @@ Open **Extensions → Render → Vector Stained Glass**.
 | `blur_size`    | int    | `0`       | Median pre-processing blur size in pixels (0 disables). Forced to odd values.                   |
 | `max_dim`      | int    | `300`     | Max dimension (px) of the downscaled copy used for processing (16–1080).                        |
 | `clip_to_image`      | bool    | `False`     | clip the whole result to the image bounds |
-| `vertex_distortion`      | str    | `none`     | apply distortion to polygon after generation: `swirl` |
+| `vertex_distortion`      | str    | `none`     | apply distortion to polygon after generation |
+| `distortion_strength`      | float    | `1.0`     | strength of vertex distortion |
+| `noise_scale`      | float    | `1.0`     | noise scale of vertex distortion, only for simplex, fbm, turbulence |
 
 ## License
 
