@@ -199,6 +199,9 @@ def dominant_palette_index_for_polygons(polygons, pal_indices, n_palette, w, h):
 class VectorStainedGlassExtension(inkex.EffectExtension):
     def add_arguments(self, pars):
         pars.add_argument(
+            "--tab", type=str, default="setting",
+        )
+        pars.add_argument(
             "--blur_size", type=int, default=0,
             help="Blur size applied before segmentation; 0 disables blur",
         )
