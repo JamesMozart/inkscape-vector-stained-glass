@@ -88,7 +88,7 @@ def seed_weights(img_small, rng, bias_type, reverse_weight=False):
     elif bias_type == 'saliency':
         weights = simple_saliency(img_small.convert("L"))
 
-    if reverse_weight:
+    if weights is not None and reverse_weight:
         flat_weights = weights.ravel()
         order = np.argsort(flat_weights)
         flat_weights[order] = flat_weights[order[::-1]]
