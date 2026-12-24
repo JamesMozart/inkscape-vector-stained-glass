@@ -13,14 +13,14 @@
                 <option value="metro">Metro</option>
                 <option value="maze">Maze</option>
                 <option value="tetris">Tetris</option>
+                <option value="poster_wall">Poster wall</option>
                 <option value="splinters">Splinters</option>
                 <option value="splinters2">Splinters (blocky)</option>
                 <option value="splinters3">Splinters (sharp)</option>
                 <option value="glass_facade">Glass Facade</option>
                 <option value="glass_facade2">Glass Facade (cracked)</option>
-                <option value="flowers">Flowers</option>
-                <option value="flowers_soft">Flowers (soft edges)</option>
-                <option value="poster_wall">Poster wall</option>
+                <option value="bullet_holes">Bullet holes (few)</option>
+                <option value="bullet_holes_many">Bullet holes (many)</option>
                 <option value="pebbles">Pebbles</option>
                 <option value="bubbles">Bubbles</option>
                 <option value="folding_fans">Folding Fans</option>
@@ -32,11 +32,14 @@
                 <option value="maples">Maples</option>
                 <option value="gears">Gears</option>
                 <option value="biscuits">Biscuits</option>
-                <option value="awns">Awns</option>
-                <option value="crusaders">Crusaders</option>
                 <option value="rampart">Rampart</option>
+                <option value="crusaders">Crusaders</option>
+                <option value="awns">Awns</option>
+                <option value="flowers">Flowers</option>
+                <option value="flowers_soft">Flowers (soft edges)</option>
                 <option value="crystals">Crystals</option>
-                <option value="voronoi_maze">Voronoi Maze</option>
+                <option value="voronoi_maze">Voronoi maze</option>
+                <option value="merged_delaunay">Poly merged Delaunay</option>
             </param>
             <hbox>
                 <vbox>

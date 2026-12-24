@@ -95,8 +95,9 @@ def seed_weights(img_small, rng, bias_type, reverse_weight=False):
 
     return weights
 
-def generate_seeds(w, h, n_seeds, img_small, rng, bias_type, reverse_weight=False):
-    weights = seed_weights(img_small, rng, bias_type, reverse_weight)
+def generate_seeds(w, h, n_seeds, img_small, rng, bias_type, reverse_weight=False, weights=None):
+    if weights is None:
+        weights = seed_weights(img_small, rng, bias_type, reverse_weight)
 
     if weights is not None:
         prob = weights.ravel()

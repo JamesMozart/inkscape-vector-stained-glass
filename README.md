@@ -12,6 +12,8 @@ fully editable.
 ![Example output](example/example.png)
 **Slash Dimension (knife cut)**
 ![Example output](example/example_slash.png)
+**Bullet holes**
+![Example output](example/example_bullet_hole.png)
 **Flowers (larger number of seeds for better detail)**
 ![Example output](example/example_flower.png)
 **Voronoi with River swirl distortion**
@@ -75,6 +77,10 @@ fully editable.
   across the canvas and tinted from the photo underneath for a warm
   cookie-mosaic look
   - `glass_facade` — the canvas is broken into long horizontal/vertical panes like the glass curtain wall of a skyscraper.
+  - `bullet_hole` — bullet-impact glass: impact points each
+  radiate a ring of random-angle cracks outward, slicing nearby panes
+  into sharp wedge and triangular shards, giving a shattered-glass
+  look with radiating fracture lines.
 - Optional seed biasing:
   - `none` — uniform Poisson-disk sampling
   - `edges` — seeds concentrated on strong image edges
@@ -96,11 +102,14 @@ fully editable.
 
 ## Usage
 
+Get the zip file from [lastest releases](releases), and unzip it.
 Copy the folder of this extension into your Inkscape extensions directory:
 
 - **Linux:** `~/.config/inkscape/extensions/`
 - **Windows:** `%APPDATA%\inkscape\extensions\`
 - **macOS:** `~/Library/Application Support/org.inkscape.Inkscape/config/inkscape/extensions/`
+
+If you're updating from an older version of this extension, please delete the older version.
 
 Restart Inkscape. Requires Inkscape 1.x (Python 3 + `inkex`).
 

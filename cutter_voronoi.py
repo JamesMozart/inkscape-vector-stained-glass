@@ -3,7 +3,7 @@ import math
 
 from seed_helper import generate_seeds
 from geometry_helper import clip_polygon_halfplane_both_batch, voronoi_batch, points_in_poly, polygon_centroid_batch, polygon_area_batch,\
-    ray_polygon_intersections, convex_hull, dedupe_points, delaunay_triangulate
+    ray_polygon_intersections, convex_hull, dedupe_points, delaunay_triangulate, clip_polygon_halfplane_crack_batch
 from seed_helper import grid_seeds
 from image_helper import thread_pool
 
@@ -508,7 +508,7 @@ def voronoi_maze_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_s
 
     tris = delaunay_triangulate(pts)
     # kick some of tris out to let it be walls
-    tris = rng.choice(tris, n_seeds // 4, replace=False)
+    tris = rng.choice(tris, n_seeds // 2, replace=False)
     directions = {}
     for tri in tris:
         for i in range(len(tri)):
@@ -561,13 +561,116 @@ def voronoi_maze_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_s
     return polygons
 
 
-# todo voronoi bullet hole
+# voronoi bullet hole
+def bullet_hole_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+            bias_type, n_holes_range=(1, 3), n_hole_rads_range=(7, 12), hole_r_ratio = 0.03):
+    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+
+    centers = manual_seeds if len(manual_seeds) > 0 else generate_seeds(w, h, rng.integers(n_holes_range[0], n_holes_range[1], endpoint=True), img_small, rng, bias_type=bias_type, reverse_weight=True)
+    n_center = len(centers)
+
+    nr = np.sqrt(w * h / np.pi)
+
+    mask_cells = voronoi_batch(centers, rect)
+
+    ys, xs = np.mgrid[0:h, 0:w]                 # (H,W)
+    grid = np.stack([xs, ys], axis=-1)          # (H,W,2)
+
+    # (H,W,1,2) - (1,1,M,2) -> (H,W,M,2)
+    diff = grid[:, :, None, :] - centers[None, None, :, :]
+    dist = np.hypot(diff[..., 0], diff[..., 1])    # (H,W,M)
+
+    weights = (1.0 / (dist ** 2 + 1e-6)).mean(axis=-1)
+    seeds = generate_seeds(w, h, n_seeds, img_small, rng, bias_type=bias_type, weights=weights)
+
+    cells = voronoi_batch(seeds, rect)
+
+    min_seg, max_seg = n_hole_rads_range
+    n_seg_all = rng.integers(min_seg, max_seg, endpoint=True, size=n_center)
+    phase_all = rng.uniform(0.0, 2.0 * np.pi, size=n_center)
+    hole_r_all = (hole_r_ratio + 0.02 * (n_seg_all - min_seg) / (max_seg - min_seg)) * nr
+
+    seg_pos = np.cumsum(n_seg_all)
+    r_m = nr
+    rs_all = np.split(
+        np.clip(rng.normal(r_m, r_m / 2.0, size=seg_pos[-1]), 0.0, r_m * 2.0),
+        seg_pos[:-1]
+    )
+
+    centroids_pre = polygon_centroid_batch(cells)
+
+    polygons = []
+    
+    for center, n_seg, phase, hole_r, rs, mask_cell in zip(centers, n_seg_all, phase_all, hole_r_all, rs_all, mask_cells):
+        idx = np.nonzero(points_in_poly(centroids_pre[:, 0], centroids_pre[:, 1], mask_cell))[0]
+        group_cells = [cells[i] for i in idx]
+        centroids = centroids_pre[idx]
+
+        thetas = phase + np.linspace(0.0, np.pi, n_seg, endpoint=False) + rng.uniform(-1.0, 1.0, size=n_seg) * np.pi / n_seg / 2.0
+
+        dx, dy = np.cos(thetas), np.sin(thetas)
+        
+        # Line through seed: normal (a, b), c such that a*x + b*y + c = 0
+        oa = -dy
+        ob = dx
+        oc = -(oa * center[0] + ob * center[1]) + rng.uniform(-0.5, 0.5, size=n_seg) * hole_r
+
+        d = np.hypot(centroids[..., 0] - center[0], centroids[..., 1] - center[1])
+
+        c_d = np.column_stack([centroids[..., 0], centroids[..., 1], d])
+
+        # pre hole area clean up
+        in_hole = d < hole_r
+        if in_hole.any():
+            idx = np.nonzero(in_hole)[0]
+            merge_pts = []
+
+            for i in idx:
+                merge_pts.extend(group_cells[i])
+
+            polygons.append(convex_hull(merge_pts))
+
+            group_cells = [c for i, c in enumerate(group_cells) if i not in idx]
+            c_d = c_d[~in_hole]
+
+        for i, a, b, c, r in zip(range(len(oa)), oa, ob, oc, rs):
+            d = c_d[..., 2]
+            idx = np.nonzero((d < r) & (d > hole_r * 2.0))[0]
+            if len(idx) == 0:
+                continue
+            cut_cells = [group_cells[id] for id in idx]
+            if r > r_m:
+                cut_cells, is_cut_idx = clip_polygon_halfplane_crack_batch(cut_cells, a, b, c, return_is_cut=True)
+            else:
+                cut_cells, is_cut_idx = clip_polygon_halfplane_both_batch(cut_cells, a, b, c, return_is_cut=True)
+
+            if len(is_cut_idx) == 0:
+                continue
+            
+            cut_centroids = polygon_centroid_batch(cut_cells)
+            cut_d = np.hypot(cut_centroids[..., 0] - center[0], cut_centroids[..., 1] - center[1])
+
+            cut_c_d = np.column_stack([cut_centroids, cut_d])
+
+            idx = idx[is_cut_idx]
+            
+            for ii, id in enumerate(idx):
+                group_cells[id] = cut_cells[ii]
+
+            n_is_cut_idx = len(is_cut_idx)
+            c_d[idx] = cut_c_d[:n_is_cut_idx]
+            group_cells.extend(cut_cells[n_is_cut_idx:])
+            c_d = np.concatenate([c_d, cut_c_d[n_is_cut_idx:]])
+
+        polygons.extend(group_cells)
+    
+    return polygons
 
 
 # ----------- exports -------------
 class CutterVoronoi:
     CELL_SHAPES = ["voronoi", "flowers", "flowers_soft",
-                   "pebbles", "awns", "crusaders",
+                   "pebbles", "awns", "crusaders", "bullet_holes", "bullet_holes_many",
                    "crystals", "voronoi_maze", "poster_wall", "biscuits", "rampart"]
 
     @classmethod
@@ -627,6 +730,15 @@ class CutterVoronoi:
             polygons = rampart_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=bias_type
+            )
+        elif cell_shape == "bullet_holes":
+            polygons = bullet_hole_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=bias_type
+            )
+        elif cell_shape == "bullet_holes_many":
+            n_holes_range = (n_seeds // 100, n_seeds // 100)
+            polygons = bullet_hole_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=bias_type, n_holes_range=n_holes_range, n_hole_rads_range=(5, 10), hole_r_ratio=0.01
             )
         else:
             polygons = []
