@@ -32,8 +32,9 @@ def clip_polygon_halfplane(poly, a, b, c):
     return np.concatenate([intersect_points, poly[inside]])[idx]
 
 
-def clip_polygon_halfplane_both_batch(polys, a, b, c):
+def clip_polygon_halfplane_both_batch(polys, a, b, c, return_is_cut=False):
     # polys = [np.asarray(p, dtype=np.float64) for p in polys if len(p) >= 3]
+    n_poly = len(polys)
     lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
     pos = np.concatenate([[0], np.cumsum(lens)])
     P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T, 2)
@@ -62,7 +63,10 @@ def clip_polygon_halfplane_both_batch(polys, a, b, c):
     # Fully on one side: one side is the whole polygon, the other empty.
     is_both_side = np.logical_or.reduceat(intersect_lo_mask, pos[:-1])
     
-    for i in np.nonzero(is_both_side)[0]:
+    idx = np.nonzero(is_both_side)[0]
+    if return_is_cut:
+        cut_poly = []
+    for i in idx:
         poly = polys[i]
         pi = pos[i]
         idx1 = intersect_idx_pos[i]
@@ -76,16 +80,22 @@ def clip_polygon_halfplane_both_batch(polys, a, b, c):
 
         for ii, part, ip, ipn in zip(range(len(parts)), parts, intersect_points, np.roll(intersect_points, -1, axis=0)):
             poly = np.concatenate([[ipn, ip], part])
-            if ii == 0:
+            if return_is_cut:
+                cut_poly.append(poly)
+            elif ii == 0:
                 polys[i] = poly
             else:
                 polys.append(poly)
 
+    if return_is_cut:
+        return cut_poly, idx
+    
     return polys
 
 
-def clip_polygon_halfplane_crack_batch(polys, a, b, c):
+def clip_polygon_halfplane_crack_batch(polys, a, b, c, return_is_cut=False):
     # polys = [np.asarray(p, dtype=np.float64) for p in polys if len(p) >= 3]
+    n_poly = len(polys)
     lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
     pos = np.concatenate([[0], np.cumsum(lens)])
     P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T, 2)
@@ -110,7 +120,10 @@ def clip_polygon_halfplane_crack_batch(polys, a, b, c):
     # Fully on one side: one side is the whole polygon, the other empty.
     is_both_side = np.logical_or.reduceat(intersect_lo_mask, pos[:-1])
     
-    for i in np.nonzero(is_both_side)[0]:
+    idx = np.nonzero(is_both_side)[0]
+    if return_is_cut:
+        cut_poly = []
+    for i in idx:
         poly = polys[i]
         pi = pos[i]
         idx1 = intersect_idx_pos[i]
@@ -124,11 +137,16 @@ def clip_polygon_halfplane_crack_batch(polys, a, b, c):
 
         for ii, part, ip, ipn in zip(range(len(parts)), parts, intersect_points, np.roll(intersect_points, -1, axis=0)):
             poly = np.concatenate([[ipn, ip], part])
-            if ii == 0:
+            if return_is_cut:
+                cut_poly.append(poly)
+            elif ii == 0:
                 polys[i] = poly
             else:
                 polys.append(poly)
 
+    if return_is_cut:
+        return cut_poly, idx
+    
     return polys
 
 

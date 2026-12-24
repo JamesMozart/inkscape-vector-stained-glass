@@ -617,6 +617,8 @@ def bullet_hole_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_se
 
         d = np.hypot(centroids[..., 0] - center[0], centroids[..., 1] - center[1])
 
+        c_d = np.column_stack([centroids[..., 0], centroids[..., 1], d])
+
         # pre hole area clean up
         in_hole = d < hole_r
         if in_hole.any():
@@ -629,32 +631,36 @@ def bullet_hole_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_se
             polygons.append(convex_hull(merge_pts))
 
             group_cells = [c for i, c in enumerate(group_cells) if i not in idx]
-            centroids = centroids[~in_hole]
-            d = d[~in_hole]
+            c_d = c_d[~in_hole]
 
         for i, a, b, c, r in zip(range(len(oa)), oa, ob, oc, rs):
+            d = c_d[..., 2]
             idx = np.nonzero((d < r) & (d > hole_r * 2.0))[0]
-            n_idx = len(idx)
-            if n_idx == 0:
+            if len(idx) == 0:
                 continue
             cut_cells = [group_cells[id] for id in idx]
             if r > r_m:
-                cut_cells = clip_polygon_halfplane_crack_batch(cut_cells, a, b, c)
+                cut_cells, is_cut_idx = clip_polygon_halfplane_crack_batch(cut_cells, a, b, c, return_is_cut=True)
             else:
-                cut_cells = clip_polygon_halfplane_both_batch(cut_cells, a, b, c)
+                cut_cells, is_cut_idx = clip_polygon_halfplane_both_batch(cut_cells, a, b, c, return_is_cut=True)
 
+            if len(is_cut_idx) == 0:
+                continue
+            
             cut_centroids = polygon_centroid_batch(cut_cells)
             cut_d = np.hypot(cut_centroids[..., 0] - center[0], cut_centroids[..., 1] - center[1])
+
+            cut_c_d = np.column_stack([cut_centroids, cut_d])
+
+            idx = idx[is_cut_idx]
             
             for ii, id in enumerate(idx):
                 group_cells[id] = cut_cells[ii]
 
-            centroids[idx] = cut_centroids[:n_idx]
-            d[idx] = cut_d[:n_idx]
-
-            group_cells.extend(cut_cells[n_idx:])
-            centroids = np.concatenate([centroids, cut_centroids[n_idx:]])
-            d = np.concatenate([d, cut_d[n_idx:]])
+            n_is_cut_idx = len(is_cut_idx)
+            c_d[idx] = cut_c_d[:n_is_cut_idx]
+            group_cells.extend(cut_cells[n_is_cut_idx:])
+            c_d = np.concatenate([c_d, cut_c_d[n_is_cut_idx:]])
 
         polygons.extend(group_cells)
     
