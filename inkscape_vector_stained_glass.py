@@ -237,7 +237,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
             return Image.open(io.BytesIO(base64.b64decode(data))).convert("RGB")
 
         if not os.path.isabs(xlink):
-            base = os.path.dirname(self.document_path) if self.document_path else os.getcwd()
+            base = os.path.dirname(self.document_path()) if self.document_path() else os.getcwd()
             xlink = os.path.normpath(os.path.join(base, xlink))
         return Image.open(xlink).convert("RGB")
 
