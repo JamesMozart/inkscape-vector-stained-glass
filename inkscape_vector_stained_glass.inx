@@ -5,7 +5,7 @@
     <param name="tab" type="notebook">
         <page name="settings" gui-text="Settings">
             <param name="cell_shape" type="optiongroup" appearance="combo"
-            gui-text="Cell shape:">
+            gui-text="Cell shape">
                 <option value="voronoi">Voronoi (cracked glass)</option>
                 <option value="triangles">Triangles (Delaunay)</option>
                 <option value="quads">Quads (merged Delaunay)</option>
@@ -40,6 +40,7 @@
                 <option value="crystals">Crystals</option>
                 <option value="voronoi_maze">Voronoi maze</option>
                 <option value="merged_delaunay">Poly merged Delaunay</option>
+                <option value="brick_wall">Brick wall</option>
             </param>
             <hbox>
                 <vbox>
@@ -49,7 +50,7 @@
                 <spacer size="expand"/>
                 <vbox>
                     <param name="bias_type" type="optiongroup" appearance="combo"
-                    gui-text="Bias seeds by:">
+                    gui-text="Bias seeds by">
                         <option value="none">None</option>
                         <option value="edges">Edges</option>
                         <option value="brightness">Brightness</option>
