@@ -440,22 +440,20 @@ def pixel_growth_cut_cells(
     covered[seeds[:, 0], seeds[:, 1]] = seed_id
     
     not_covered = covered == -1
-
-    def _sum_around(arr):
-        arr = np.asarray(arr)
-        pad = np.pad(arr, 1, mode='constant', constant_values=0.0)
-        windows = np.lib.stride_tricks.sliding_window_view(pad, (3, 3))
-        return windows.sum(axis=(2, 3))
+    window_size = 5
 
     t = 0
-    while not_covered.any():
+    while t < gw * gh and not_covered.any():
         igx, igy = np.nonzero(not_covered)
 
-        s = _sum_around(not_covered.astype(np.float64))
-        prob = (s[igx, igy] / 9.0) ** 2
+        pad = np.pad(not_covered.astype(np.float64), window_size // 2, mode='constant', constant_values=0.0)
+        windows = np.lib.stride_tricks.sliding_window_view(pad, (window_size, window_size))
+
+        s = windows[igx, igy].sum(axis=(1, 2))
+        prob = (1.0 - s / (window_size ** 2)) ** 2
         prob = prob / prob.sum()
         
-        idx = rng.choice(len(igx), size=min(10, len(igx)), replace=False, p=prob)
+        idx = rng.choice(len(igx), size=min(5, len(igx)), replace=False, p=prob)
         igx = igx[idx]
         igy = igy[idx]
 
@@ -468,17 +466,17 @@ def pixel_growth_cut_cells(
         down = p[igx + 1, igy + 2]
 
         cands = np.column_stack([top, left, right, down])
+        pad = np.pad(covered, window_size // 2, mode='constant', constant_values=-1)
 
-        # for x, y, cand in zip(igx, igy, cands):
-        #     vals = cand[cand != -1]
-        #     if len(vals) == 0:
-        #         continue
-        #     covered[x, y] = np.argmin(np.bincount(vals))
+        for x, y, cand in zip(igx, igy, cands):
+            vals = cand[cand != -1]
+            if len(vals) == 0:
+                continue
 
-        covered[igx, igy] = rng.choice(cands, axis=-1)
+            flat = pad[x:x + window_size, y:y + window_size].ravel()
+            vals, counts = np.unique(flat[np.isin(flat, vals)], return_counts=True)
+            covered[x, y] = vals[np.argmin(counts)]
 
-        # windows = np.lib.stride_tricks.sliding_window_view(pad, (3, 3))
-        # covered[igx, igy] = windows.max(axis=(2, 3))[igx, igy]
         not_covered = covered == -1
         t += 1
     

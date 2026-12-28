@@ -386,10 +386,7 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
 
             group.set("clip-path", f"url(#{clip_path.get_id()})")
 
-        parent = self.svg.get_current_layer()
-        if parent is None:
-            parent = self.svg.getroot()
-        parent.append(group)
+        self.svg.append(group)
 
 
 if __name__ == "__main__":
