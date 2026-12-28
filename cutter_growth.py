@@ -2,7 +2,7 @@ import numpy as np
 import math
 
 from seed_helper import generate_seeds
-from geometry_helper import triangle_wave, square_wave
+from geometry_helper import triangle_wave, square_wave, grid_mask_to_polygon
 from seed_helper import seed_weights
 
 # bubble and fan cut
@@ -404,11 +404,97 @@ def hearts_cut_cells(
     return polygons
 
 
+# pixel growth
+def pixel_growth_cut_cells(
+        img_small, pal_indices, n_palette, palette, w, h,
+        n_seeds, manual_seeds, rng, bias_type
+    ):
+    w = int(w)
+    h = int(h)
+
+    # low res grid
+    res = int(np.sqrt(n_seeds * 12))
+    res = min(256, max(64, res))
+    aspect = w / h
+    if aspect >= 1.0:
+        gw = res
+        gh = max(2, int(round(res / aspect)))
+    else:
+        gh = res
+        gw = max(2, int(round(res * aspect)))
+    cw = w / gw
+    ch = h / gh
+
+    # --- growth increment per step ---
+    covered = np.full((gw, gh), -1, dtype=np.int64)
+
+    if manual_seeds is not None and len(manual_seeds) > 0:
+        seeds = manual_seeds
+    else:
+        seeds = generate_seeds(w, h, n_seeds, img_small, rng, bias_type=bias_type)
+
+    seeds = (seeds / (cw, ch)).astype(np.int64)
+
+    n_seeds = len(seeds)
+    seed_id = np.arange(n_seeds)
+    covered[seeds[:, 0], seeds[:, 1]] = seed_id
+    
+    not_covered = covered == -1
+
+    def _sum_around(arr):
+        arr = np.asarray(arr)
+        pad = np.pad(arr, 1, mode='constant', constant_values=0.0)
+        windows = np.lib.stride_tricks.sliding_window_view(pad, (3, 3))
+        return windows.sum(axis=(2, 3))
+
+    t = 0
+    while not_covered.any():
+        igx, igy = np.nonzero(not_covered)
+
+        s = _sum_around(not_covered.astype(np.float64))
+        prob = (s[igx, igy] / 9.0) ** 2
+        prob = prob / prob.sum()
+        
+        idx = rng.choice(len(igx), size=min(10, len(igx)), replace=False, p=prob)
+        igx = igx[idx]
+        igy = igy[idx]
+
+        p = np.pad(covered, 1, mode='constant', constant_values=-1)
+
+        top = p[igx + 1, igy]
+        left = p[igx, igy + 1]
+        # p[x + 1, y + 1],
+        right = p[igx + 2, igy + 1]
+        down = p[igx + 1, igy + 2]
+
+        cands = np.column_stack([top, left, right, down])
+
+        # for x, y, cand in zip(igx, igy, cands):
+        #     vals = cand[cand != -1]
+        #     if len(vals) == 0:
+        #         continue
+        #     covered[x, y] = np.argmin(np.bincount(vals))
+
+        covered[igx, igy] = rng.choice(cands, axis=-1)
+
+        # windows = np.lib.stride_tricks.sliding_window_view(pad, (3, 3))
+        # covered[igx, igy] = windows.max(axis=(2, 3))[igx, igy]
+        not_covered = covered == -1
+        t += 1
+    
+    cells = [
+        np.nonzero(covered == i)
+        for i in seed_id
+    ]
+        
+    return [grid_mask_to_polygon(gx, gy) * (cw, ch) for gx, gy in cells if len(gx) > 0]
+
+
 # ----------- exports -------------
 class CutterGrowth:
     CELL_SHAPES = ["bubbles", "folding_fans", "folding_fans2",
                     "hearts", "hearts2", "butterflies",
-                    "shuliken", "gears", "maples",]
+                    "shuliken", "gears", "maples", "pixel_growth"]
 
     @classmethod
     def cut(cls, cell_shape, img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
@@ -467,6 +553,11 @@ class CutterGrowth:
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=bias_type,
                 output_mode="maples"
+            )
+        elif cell_shape == "pixel_growth":
+            polygons = pixel_growth_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=bias_type
             )
         else:
             polygons = []

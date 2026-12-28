@@ -296,9 +296,69 @@ def knife_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, m
         return []
     return final_polys
 
+
+# brick wall
+def brick_wall_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                   bias_type):
+    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+    if len(manual_seeds) > 0:
+        seeds = manual_seeds
+    else:
+        seeds = generate_seeds(w, h, n_seeds, img_small, rng, bias_type)
+
+    brick_aspect = 2
+    aspect = w / max(h, 1e-6) / brick_aspect
+    n_row = np.sqrt(n_seeds / aspect)
+    n_col = int(n_row * aspect)
+    n_row = int(n_row)
+
+    def _balanced_split_overlap(arr, n, overlap):
+        L = len(arr)
+        bounds = [round(i * L / n) for i in range(n + 1)]
+        parts = []
+        for i in range(n):
+            s = max(0, bounds[i] - (overlap if i > 0 else 0))
+            e = min(L, bounds[i + 1] + (overlap if i < n - 1 else 0))
+            parts.append(arr[s:e])
+        return parts
+
+    order_y = np.argsort(seeds[:, 1])
+    yg_seeds = _balanced_split_overlap(seeds[order_y], n_row, len(seeds) // (n_row * 2))
+
+    cells = [rect]
+    
+    for y_seeds in yg_seeds:
+        x = y_seeds[:, 0]
+        y = y_seeds[:, 1]
+        A = np.column_stack([x, np.ones_like(x)])
+        p, *_ = np.linalg.lstsq(A, y, rcond=None)
+        k, b = p
+        cells = clip_polygon_halfplane_both_batch(cells, k, -1, b)
+
+    polygons = []
+    
+    for ci, cell in enumerate(cells):
+        x_seeds = seeds[points_in_poly(seeds[:, 0], seeds[:, 1], cell)]
+        if len(x_seeds) < 2:
+            continue
+
+        order_x = np.argsort(x_seeds[:, 0])
+        xg_seeds = _balanced_split_overlap(x_seeds[order_x], n_col, max(1, len(x_seeds) // (n_col * 2)))
+    
+        new_cells = [cell]
+        for ss in xg_seeds:
+            x = ss[:, 0]
+            b = x.mean()
+            new_cells = clip_polygon_halfplane_both_batch(new_cells, -1, 0, b)
+
+        polygons.extend(new_cells)
+    
+    return polygons
+
+
 # ----------- exports -------------
 class CutterLine:
-    CELL_SHAPES = ["splinters", "splinters2", "splinters3", "glass_facade", "glass_facade2", "knife_cut"]
+    CELL_SHAPES = ["splinters", "splinters2", "splinters3", "glass_facade", "glass_facade2", "knife_cut", "brick_wall"]
 
     @classmethod
     def cut(cls, cell_shape, img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
@@ -330,6 +390,11 @@ class CutterLine:
             )
         elif cell_shape == "knife_cut":
             polygons = knife_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=bias_type
+            )
+        elif cell_shape == "brick_wall":
+            polygons = brick_wall_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=bias_type
             )

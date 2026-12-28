@@ -187,7 +187,7 @@ def triangle_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds
 
 # ----------- exports -------------
 class CutterTriangle:
-    CELL_SHAPES = ["triangles", "quads"]
+    CELL_SHAPES = ["triangles", "quads", "rampart2"]
 
     @classmethod
     def cut(cls, cell_shape, img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
@@ -198,6 +198,9 @@ class CutterTriangle:
         elif cell_shape == "quads":
             polygons = triangle_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type, target_poly_edges=4)
+        elif cell_shape == "merged_delaunay":
+            polygons = triangle_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type, target_poly_edges=9)
         else:
             polygons = []
 
