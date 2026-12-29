@@ -42,6 +42,7 @@
                 <option value="merged_delaunay">Poly merged Delaunay</option>
                 <option value="brick_wall">Brick wall</option>
                 <option value="pixel_growth">Pixel Growth</option>
+                <option value="sickle">Sickle</option>
             </param>
             <hbox>
                 <vbox>

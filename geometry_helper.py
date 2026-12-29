@@ -769,3 +769,154 @@ def square_wave(x, wave_len, ratio):
     y = np.where(y < 0.0, 0.0, 1.0)
     
     return y
+
+
+def line_segment_intersection_vec(p1, p2, p3, p4):
+    """
+    Vectorized segment-segment intersection.
+
+    p1, p2: shape (N, 2)  -- polyline segment start/end points
+    p3, p4: shape (M, 2)  -- polygon segment start/end points
+
+    Returns:
+        intersection: shape (N, M, 2) intersection points
+        valid:        shape (N, M) boolean mask of valid intersections
+    """
+    d1 = p2 - p1                      # (N, 2)
+    d2 = p4 - p3                      # (M, 2)
+
+    # cross[i, j] = d1[i] x d2[j]
+    cross = d1[:, None, 0] * d2[None, :, 1] - d1[:, None, 1] * d2[None, :, 0]
+
+    # diff[i, j] = p3[j] - p1[i]
+    diff = p3[None, :, :] - p1[:, None, :]
+
+    # t1[i, j] = (diff x d2) / cross
+    t1_num = diff[..., 0] * d2[None, :, 1] - diff[..., 1] * d2[None, :, 0]
+    # t2[i, j] = (diff x d1) / cross
+    t2_num = diff[..., 0] * d1[:, None, 1] - diff[..., 1] * d1[:, None, 0]
+
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t1 = t1_num / cross
+        t2 = t2_num / cross
+
+    valid = (
+        (cross != 0)
+        & (t1 >= 0) & (t1 <= 1)
+        & (t2 >= 0) & (t2 <= 1)
+    )
+    valid = np.nan_to_num(valid, nan=False).astype(bool)
+
+    # intersection[i, j] = p1[i] + t1[i, j] * d1[i]
+    intersection = p1[:, None, :] + t1[..., None] * d1[:, None, :]
+
+    return intersection, valid
+
+
+def clip_polygon_by_polyline(polygon, polyline):
+    inside = points_in_poly(polyline[:, 0], polyline[:, 1], polygon)
+
+    if inside.all() or not inside.any():
+        return [polygon]
+
+    inside_prev = np.roll(inside, 1, axis=0)
+    polyline_prev = np.roll(polyline, 1, axis=0)
+    polygon_prev = np.roll(polygon, 1, axis=0)
+
+    intersection_idx = np.nonzero(inside_prev != inside)[0]
+
+    # Segment i of polyline is (polyline_prev[i], polyline[i])
+    # Segment j of polygon is (polygon_prev[j], polygon[j])
+    intersection, valid = line_segment_intersection_vec(
+        polyline_prev[intersection_idx], polyline[intersection_idx], polygon_prev, polygon
+    )
+
+    # Collect (i, j, ip) in ascending i order
+    ii_idx, jj_idx = np.nonzero(valid)
+    order = np.argsort(ii_idx, kind='stable')  # ensure ascending i
+    ii_idx = ii_idx[order]
+    jj_idx = jj_idx[order]
+
+    intersection = intersection[ii_idx, jj_idx]
+
+    cells = []
+    out_to_in_parts = []
+
+    def _get_seg(arr, a, b):
+        if b < 0:
+            b += len(arr)
+        if a <= b:
+            return arr[a: b]
+        return np.concatenate([arr[a:], arr[:b]])
+
+    for k in range(1, len(intersection_idx)):
+        i, j, ip = intersection_idx[k], jj_idx[k], intersection[k]
+        i_prev, j_prev, ip_prev = intersection_idx[k - 1], jj_idx[k - 1], intersection[k - 1]
+        polyline_seg = _get_seg(polyline, i_prev, i)
+        polygon_seg = _get_seg(polygon, j_prev, j)
+
+        if inside[i_prev]:
+            # out to in -> in to out, as a full cell
+            cell = np.concatenate([
+                [ip_prev],
+                polyline_seg,
+                [ip],
+                polygon_seg[::-1]
+            ])
+            cells.append(cell)
+            out_to_in_parts.append(np.concatenate([
+                [ip_prev],
+                polyline_seg,
+                [ip],
+            ]))
+        else:
+            # in to out -> out to in, collect parts first
+            out_to_in_parts.append(polygon_seg)
+
+    # join the out_to_in_parts
+    if jj_idx[-1] == jj_idx[0]:
+        remain_part = np.roll(polygon, -jj_idx[0], axis=0)[::-1]
+    else:
+        remain_part = _get_seg(polygon, jj_idx[-1], jj_idx[0])
+    cells.append(np.concatenate(out_to_in_parts + [remain_part]))
+    # import inkex
+    # inkex.errormsg(cells)
+
+
+    # for k in range(len(intersection)):
+    #     i, j, ip = intersection_idx[k], jj_idx[k], intersection[k]
+    #     i_prev, j_prev, ip_prev = intersection_idx[k - 1], jj_idx[k - 1], intersection[k - 1]
+
+    #     is_reversed = i_prev > i
+    #     if not is_reversed:
+    #         if not inside[i_prev]:
+    #             continue
+    #         polyline_seg = _get_seg(polyline, i_prev, i)
+    #         polygon_seg = _get_seg(polygon, j_prev, j)[::-1]
+    #         cell = np.concatenate([
+    #             [ip_prev],
+    #             polyline_seg,
+    #             [ip],
+    #             polygon_seg
+    #         ])
+    #     else:
+    #         if not inside[i]:
+    #             continue
+    #         polyline_seg = _get_seg(polyline, i, i_prev)
+    #         if j_prev == j:
+    #             polygon_seg = np.roll(polygon, -j, axis=0)[::-1]
+    #         else:
+    #             polygon_seg = _get_seg(polygon, j_prev, j)
+    #         cell = np.concatenate([
+    #             [ip],
+    #             polyline_seg,
+    #             [ip_prev],
+    #             polygon_seg
+    #         ])
+
+    #     cells.append(cell)
+
+    if len(cells) == 0:
+        return [polygon]
+
+    return cells
