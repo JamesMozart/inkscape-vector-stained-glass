@@ -359,7 +359,7 @@ def brick_wall_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_see
 def sickle_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                    bias_type):
     rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
-    n_arc = 24
+    n_arc = 36
     if len(manual_seeds) > 0:
         seeds = manual_seeds
     else:
@@ -376,7 +376,7 @@ def sickle_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, 
     n_arcs = len(seeds)
 
     diag = np.hypot(w, h)
-    L = diag * 1.2
+    L = diag / 2.0
 
     # --- Golden-angle distribution: replaces the random base_angle ---
     golden_angle = np.pi * (3.0 - np.sqrt(5.0))  # ≈ 2.399963229728653 rad
@@ -387,7 +387,7 @@ def sickle_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, 
 
     # Chord direction angles: golden-angle sequence + small random jitter
     # (jitter still uses rng, but generated in one shot)
-    thetas = ks * golden_angle + rng.uniform(-0.3, 0.3, size=n_arcs)
+    thetas = rng.uniform(0.0, 2.0 * np.pi) + ks * golden_angle + rng.uniform(-0.03, 0.03, size=n_arcs)
 
     # Unit direction u and its normal n, shape (n_arcs, 2)
     u = np.stack([np.cos(thetas), np.sin(thetas)], axis=1)          # (n_arcs, 2)
@@ -397,13 +397,10 @@ def sickle_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, 
     ts = np.linspace(-L, L, n_arc)
 
     # Bend amount per arc: random sign + magnitude
-    bends = np.linspace(0.5, 2.0, n_arcs) * diag * rng.choice([-1.0, 1.0], size=n_arcs)
-
-    # sharper at end
-    sharp = np.linspace(0.0, 1.0, n_arc)
+    bends = np.linspace(0.05, 2.0, n_arcs) * diag * rng.choice([-1.0, 1.0], size=n_arcs)
 
     # Parabolic offset: shape (n_arcs, n_arc)
-    offsets = bends[:, None] * (ts[None, :] / L) ** 2 * sharp[None, :]
+    offsets = bends[:, None] * (ts[None, :] / L) ** 2
 
 
     # Assemble all arcs: seeds (n_arcs, 2) + ts * u + offsets * n
@@ -416,8 +413,8 @@ def sickle_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, 
 
     # Push the endpoints further out along the chord so the polyline
     # definitely exits the rectangle
-    arc_all[:, 0, :]  -= u * diag * 1.0
-    arc_all[:, -1, :] += u * diag * 1.0
+    arc_all[:, 0, :]  -= u * L
+    arc_all[:, -1, :] += u * L
 
     # --- Only the cutting remains inside the for loop ---
     for k in range(n_arcs):
