@@ -34,6 +34,7 @@
                 <option value="biscuits">Biscuits</option>
                 <option value="rampart">Rampart</option>
                 <option value="crusaders">Crusaders</option>
+                <option value="sakura">Sakura</option>
                 <option value="awns">Awns</option>
                 <option value="flowers">Flowers</option>
                 <option value="flowers_soft">Flowers (soft edges)</option>
