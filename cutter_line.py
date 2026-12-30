@@ -3,7 +3,7 @@ import numpy as np
 import math
 
 from seed_helper import generate_seeds
-from geometry_helper import clip_polygon_halfplane_both_batch, clip_polygon_halfplane_crack_batch, points_in_poly, solve_linear_abc
+from geometry_helper import clip_polygon_halfplane_both_batch, clip_polygon_halfplane_crack_batch, points_in_poly, solve_linear_abc, clip_polygon_by_polyline
 from seed_helper import seed_edge_map, seed_weights
 from image_helper import same_color_components, component_representative_points_dt
 
@@ -356,9 +356,89 @@ def brick_wall_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_see
     return polygons
 
 
+def sickle_cut_cells(img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                   bias_type):
+    rect = np.asarray([(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)])
+    n_arc = 36
+    if len(manual_seeds) > 0:
+        seeds = manual_seeds
+    else:
+        seeds = generate_seeds(w, h, n_seeds // 4, img_small, rng, bias_type)
+
+    # --- Sort seeds by distance from the rectangle center ---
+    rect_center = np.array([w * 0.5, h * 0.5])
+    seeds = np.asarray(seeds)
+    dists = np.linalg.norm(seeds - rect_center[None, :], axis=1)
+    order = np.argsort(dists)
+    seeds = seeds[order]
+    
+    cells = [rect]
+    n_arcs = len(seeds)
+
+    diag = np.hypot(w, h)
+    L = diag / 2.0
+
+    # --- Golden-angle distribution: replaces the random base_angle ---
+    golden_angle = np.pi * (3.0 - np.sqrt(5.0))  # ≈ 2.399963229728653 rad
+
+    # --- Vectorized generation of all arc parameters OUTSIDE the for loop ---
+    # Index of each arc
+    ks = np.arange(n_arcs, dtype=np.float64)
+
+    # Chord direction angles: golden-angle sequence + small random jitter
+    # (jitter still uses rng, but generated in one shot)
+    thetas = rng.uniform(0.0, 2.0 * np.pi) + ks * golden_angle + rng.uniform(-0.03, 0.03, size=n_arcs)
+
+    # Unit direction u and its normal n, shape (n_arcs, 2)
+    u = np.stack([np.cos(thetas), np.sin(thetas)], axis=1)          # (n_arcs, 2)
+    n = np.stack([-u[:, 1], u[:, 0]], axis=1)                       # (n_arcs, 2)
+
+    # Sampling parameter t along the chord, shape (n_arc,)
+    ts = np.linspace(-L, L, n_arc)
+
+    # Bend amount per arc: random sign + magnitude
+    bends = np.linspace(0.05, 2.0, n_arcs) * diag * rng.choice([-1.0, 1.0], size=n_arcs)
+
+    # Parabolic offset: shape (n_arcs, n_arc)
+    offsets = bends[:, None] * (ts[None, :] / L) ** 2
+
+
+    # Assemble all arcs: seeds (n_arcs, 2) + ts * u + offsets * n
+    # arc_all has shape (n_arcs, n_arc, 2)
+    arc_all = (
+        seeds[:, None, :]
+        + ts[None, :, None] * u[:, None, :]
+        + offsets[:, :, None] * n[:, None, :]
+    )
+
+    # Push the endpoints further out along the chord so the polyline
+    # definitely exits the rectangle
+    arc_all[:, 0, :]  -= u * L
+    arc_all[:, -1, :] += u * L
+
+    # --- Only the cutting remains inside the for loop ---
+    for k in range(n_arcs):
+        if len(cells) >= n_seeds * 4:
+            break
+
+        arc = arc_all[k]
+
+        new_cells = []
+        for poly in cells:
+            clipped = clip_polygon_by_polyline(poly, arc)
+            new_cells.extend(clipped)
+
+        cells = new_cells
+
+    return cells
+
+
 # ----------- exports -------------
 class CutterLine:
-    CELL_SHAPES = ["splinters", "splinters2", "splinters3", "glass_facade", "glass_facade2", "knife_cut", "brick_wall"]
+    CELL_SHAPES = ["splinters", "splinters2", "splinters3", 
+                   "glass_facade", "glass_facade2", "knife_cut", "brick_wall",
+                   "sickle"
+                   ]
 
     @classmethod
     def cut(cls, cell_shape, img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
@@ -395,6 +475,11 @@ class CutterLine:
             )
         elif cell_shape == "brick_wall":
             polygons = brick_wall_cut_cells(
+                img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
+                bias_type=bias_type
+            )
+        elif cell_shape == "sickle":
+            polygons = sickle_cut_cells(
                 img_small, pal_indices, n_palette, palette, w, h, n_seeds, manual_seeds, rng,
                 bias_type=bias_type
             )

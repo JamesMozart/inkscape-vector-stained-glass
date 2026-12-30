@@ -769,3 +769,275 @@ def square_wave(x, wave_len, ratio):
     y = np.where(y < 0.0, 0.0, 1.0)
     
     return y
+
+
+def line_segment_intersection_vec(p1, p2, p3, p4):
+    """
+    Vectorized segment-segment intersection.
+
+    p1, p2: shape (N, 2)  -- polyline segment start/end points
+    p3, p4: shape (M, 2)  -- polygon segment start/end points
+
+    Returns:
+        intersection: shape (N, M, 2) intersection points
+        valid:        shape (N, M) boolean mask of valid intersections
+    """
+    d1 = p2 - p1                      # (N, 2)
+    d2 = p4 - p3                      # (M, 2)
+
+    # cross[i, j] = d1[i] x d2[j]
+    cross = d1[:, None, 0] * d2[None, :, 1] - d1[:, None, 1] * d2[None, :, 0]
+
+    # diff[i, j] = p3[j] - p1[i]
+    diff = p3[None, :, :] - p1[:, None, :]
+
+    # t1[i, j] = (diff x d2) / cross
+    t1_num = diff[..., 0] * d2[None, :, 1] - diff[..., 1] * d2[None, :, 0]
+    # t2[i, j] = (diff x d1) / cross
+    t2_num = diff[..., 0] * d1[:, None, 1] - diff[..., 1] * d1[:, None, 0]
+
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t1 = t1_num / cross
+        t2 = t2_num / cross
+
+    valid = (
+        (cross != 0)
+        & (t1 >= 0) & (t1 <= 1)
+        & (t2 >= 0) & (t2 <= 1)
+    )
+    valid = np.nan_to_num(valid, nan=False).astype(bool)
+
+    # intersection[i, j] = p1[i] + t1[i, j] * d1[i]
+    intersection = p1[:, None, :] + t1[..., None] * d1[:, None, :]
+
+    return intersection, valid
+
+
+def clip_polygon_by_polyline(polygon, polyline):
+    inside = points_in_poly(polyline[:, 0], polyline[:, 1], polygon)
+
+    if inside.all() or not inside.any():
+        return [polygon]
+
+    inside_prev = np.roll(inside, 1, axis=0)
+    polyline_prev = np.roll(polyline, 1, axis=0)
+    polygon_prev = np.roll(polygon, 1, axis=0)
+
+    intersection_idx = np.nonzero(inside_prev != inside)[0]
+
+    # Segment i of polyline is (polyline_prev[i], polyline[i])
+    # Segment j of polygon is (polygon_prev[j], polygon[j])
+    intersection, valid = line_segment_intersection_vec(
+        polyline_prev[intersection_idx], polyline[intersection_idx], polygon_prev, polygon
+    )
+
+    # Collect (i, j, ip) in ascending i order
+    ii_idx, jj_idx = np.nonzero(valid)
+    order = np.argsort(ii_idx, kind='stable')  # ensure ascending i
+    ii_idx = ii_idx[order]
+    jj_idx = jj_idx[order]
+
+    intersection = intersection[ii_idx, jj_idx]
+
+    cells = []
+    out_to_in_parts = []
+    def _get_seg(arr, a, b):
+        if b < 0:
+            b += len(arr)
+        if a <= b:
+            return arr[a: b]
+        return np.concatenate([arr[a:], arr[:b]])
+    
+    # todo walk througth ii_index make it correct
+    # the current version only works for convex polygon
+
+    for k in range(1, len(intersection_idx)):
+        i, j, ip = intersection_idx[k], jj_idx[k], intersection[k]
+        i_prev, j_prev, ip_prev = intersection_idx[k - 1], jj_idx[k - 1], intersection[k - 1]
+        polyline_seg = _get_seg(polyline, i_prev, i)
+        polygon_seg = _get_seg(polygon, j_prev, j)
+
+        if inside[i_prev]:
+            # out to in -> in to out, as a full cell
+            cell = np.concatenate([
+                [ip_prev],
+                polyline_seg,
+                [ip],
+                polygon_seg[::-1]
+            ])
+            cells.append(cell)
+            out_to_in_parts.append(np.concatenate([
+                [ip_prev],
+                polyline_seg,
+                [ip],
+            ]))
+        else:
+            # in to out -> out to in, collect parts first
+            out_to_in_parts.append(polygon_seg)
+
+    # join the out_to_in_parts
+    jj0 = jj_idx[0]
+    jjl = jj_idx[-1]
+    if jjl == jj0:
+        remain_part = np.roll(polygon, -jj0, axis=0)[::-1]
+    else:
+        remain_part = _get_seg(polygon, jjl, jj0)
+    cells.append(np.concatenate(out_to_in_parts + [remain_part]))
+
+    if len(cells) == 0:
+        return [polygon]
+
+    return cells
+
+
+def min_enclosing_ellipse_polygon_batch(polys, n_sides=12, rng=None, jitter_type="pebble"):
+    """Batch version: compute an approximate minimum enclosing ellipse for
+    each polygon and return an n_sides polygon approximation.
+
+    Parameters
+    ----------
+    polys : list of (Ni, 2) arrays (variable length) or single (N, 2) array
+    n_sides : int
+        Number of vertices for the output polygon (default 12).
+
+    Returns
+    -------
+    list of (n_sides, 2) ndarray or None, one per input polygon.
+    None is returned for degenerate polygons (zero area / too few points).
+    """
+    if len(polys) == 0:
+        return []
+
+    # Accept a single polygon too
+    if isinstance(polys, np.ndarray) and polys.ndim == 2:
+        polys = [polys]
+
+    lens = np.fromiter((len(p) for p in polys), dtype=np.int64)
+    P = np.concatenate([np.asarray(p, dtype=np.float64) for p in polys], axis=0)  # (T,2)
+    n_poly = len(polys)
+
+    # Vertex -> polygon id
+    poly_id = np.repeat(np.arange(n_poly), lens)                                # (T,)
+
+    # ---- Per-polygon center (mean) ----
+    centers = np.zeros((n_poly, 2), dtype=np.float64)
+    np.add.at(centers, poly_id, P)
+    centers /= lens[:, None]
+    Q = P - centers[poly_id]                                                     # (T,2)
+
+    # ---- Per-polygon covariance (vectorized 2x2) ----
+    # cov_xx, cov_xy, cov_yy per polygon
+    qx = Q[:, 0]
+    qy = Q[:, 1]
+    sxx = np.zeros(n_poly); sxy = np.zeros(n_poly); syy = np.zeros(n_poly)
+    np.add.at(sxx, poly_id, qx * qx)
+    np.add.at(sxy, poly_id, qx * qy)
+    np.add.at(syy, poly_id, qy * qy)
+    inv_n = 1.0 / np.maximum(lens - 1, 1)
+    sxx *= inv_n; sxy *= inv_n; syy *= inv_n
+
+    # ---- Eigen-decomposition of each 2x2 covariance (closed form) ----
+    # For [[a, b], [b, c]]:
+    #   trace t = a + c, det d = a*c - b^2
+    #   lambda_max = t/2 + sqrt((t/2)^2 - d)
+    #   eigenvector for lambda_max: (b, lambda_max - a) or (lambda_max - c, b)
+    a_cov, b_cov, c_cov = sxx, sxy, syy
+    trace = a_cov + c_cov
+    disc = np.sqrt(np.maximum((trace * 0.5) ** 2 - (a_cov * c_cov - b_cov * b_cov), 0.0))
+    lam1 = trace * 0.5 + disc          # major
+    lam2 = trace * 0.5 - disc          # minor
+
+    # Eigenvector for lam1 (major axis)
+    # Use (b, lam1 - a) unless that's ~0, then (lam1 - c, b)
+    ev_x = b_cov.copy()
+    ev_y = lam1 - a_cov
+    near_zero = (np.abs(ev_x) < 1e-12) & (np.abs(ev_y) < 1e-12)
+    ev_x[near_zero] = lam1[near_zero] - c_cov[near_zero]
+    ev_y[near_zero] = b_cov[near_zero]
+    # Normalize
+    norm = np.hypot(ev_x, ev_y)
+    norm = np.where(norm < 1e-12, 1.0, norm)
+    ev_x /= norm
+    ev_y /= norm
+
+    # Angle of major axis
+    angle = np.arctan2(ev_y, ev_x)                                              # (n_poly,)
+
+    # ---- Rotate each point into its polygon's principal frame ----
+    # Precomputed per-vertex cos/sin of that vertex's polygon's angle
+    ca = np.cos(angle)[poly_id]
+    sa = np.sin(angle)[poly_id]
+    u =  Q[:, 0] * ca + Q[:, 1] * sa
+    v = -Q[:, 0] * sa + Q[:, 1] * ca
+
+    # ---- Per-polygon min/max in the rotated frame ----
+    u_min = np.full(n_poly, np.inf);  u_max = np.full(n_poly, -np.inf)
+    v_min = np.full(n_poly, np.inf);  v_max = np.full(n_poly, -np.inf)
+    np.minimum.at(u_min, poly_id, u)
+    np.maximum.at(u_max, poly_id, u)
+    np.minimum.at(v_min, poly_id, v)
+    np.maximum.at(v_max, poly_id, v)
+
+    # ---- Equivalent to the single-polygon scale logic ----
+    # A0 = sqrt(lam1), B0 = sqrt(lam2), normalized so max = 1
+    A0 = np.sqrt(np.maximum(lam1, 0.0))
+    B0 = np.sqrt(np.maximum(lam2, 0.0))
+    scale0 = np.maximum(np.maximum(A0, B0), 1e-12)
+    A0 /= scale0
+    B0 /= scale0
+
+    # s = max over points of sqrt((u/A0)^2 + (v/B0)^2)
+    # We can't use the min/max bounding box here directly, because the
+    # required scale must enclose the actual points. Compute per-polygon max
+    # of that expression:
+    denom_sq = np.zeros(n_poly)
+    np.maximum.at(denom_sq, poly_id, (u / A0[poly_id]) ** 2 + (v / B0[poly_id]) ** 2)
+    s = np.sqrt(np.maximum(denom_sq, 0.0))
+
+    a_axis = s * A0   # semi-major
+    b_axis = s * B0   # semi-minor
+
+    # Ellipse center in the rotated frame
+    cu = (u_max + u_min) * 0.5
+    cv = (v_max + v_min) * 0.5
+
+    # Back to world frame
+    ec_x = centers[:, 0] + cu * np.cos(angle) - cv * np.sin(angle)
+    ec_y = centers[:, 1] + cu * np.sin(angle) + cv * np.cos(angle)
+    ec = np.column_stack([ec_x, ec_y])                                          # (n_poly, 2)
+
+    # ---- Sample n_sides points on each ellipse, all polygons at once ----
+    thetas = np.linspace(0.0, 2 * np.pi, n_sides, endpoint=False)
+    cos_t = np.cos(thetas)                                                      # (M,)
+    sin_t = np.sin(thetas)
+
+    ex = a_axis[:, None] * cos_t[None, :]                                       # (n_poly, M)
+    ey = b_axis[:, None] * sin_t[None, :]
+    c_rot = np.cos(angle)[:, None]
+    s_rot = np.sin(angle)[:, None]
+
+    # jitter
+    if jitter_type == "pebble":
+        phase = rng.uniform(0.0, 2.0 * np.pi, size=n_poly)
+        amp = rng.uniform(0.0, 0.3, size=n_poly)
+        freq = rng.choice(3, n_poly)
+        radical = 1.0 + amp[:, None] * (1 + np.cos(phase[:, None] + thetas[None, :] * freq[:, None]))
+        out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot * radical)                                # (n_poly, M)
+        out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot * radical)
+    elif jitter_type == "biscuit":
+        phase = rng.uniform(0.0, 2.0 * np.pi, size=n_poly)
+        freq = rng.choice(np.arange(3, 6), n_poly)
+        amp = 1.0 + 0.25 * np.abs(np.cos(freq[:, None] * thetas[None, :] + phase[:, None]))
+        e = (1.25 - 0.25 * np.cos(thetas[None, :] + phase[:, None]))
+        radical = amp * e
+        out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot) * radical                               # (n_poly, M)
+        out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot) * radical
+    else:
+        out_x = ec[:, 0:1] + (ex * c_rot - ey * s_rot)                                # (n_poly, M)
+        out_y = ec[:, 1:2] + (ex * s_rot + ey * c_rot)
+
+    out = np.stack([out_x, out_y], axis=2)                                      # (n_poly, M, 2)
+
+    # Degenerate polygons (too few vertices, zero area) -> None
+    bad = (lens < 3) | (a_axis <= 1e-12) | (b_axis <= 1e-12) | ~np.isfinite(a_axis)
+    return out[~bad]

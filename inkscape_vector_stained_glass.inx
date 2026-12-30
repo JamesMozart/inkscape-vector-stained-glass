@@ -34,6 +34,7 @@
                 <option value="biscuits">Biscuits</option>
                 <option value="rampart">Rampart</option>
                 <option value="crusaders">Crusaders</option>
+                <option value="sakura">Sakura</option>
                 <option value="awns">Awns</option>
                 <option value="flowers">Flowers</option>
                 <option value="flowers_soft">Flowers (soft edges)</option>
@@ -42,6 +43,7 @@
                 <option value="merged_delaunay">Poly merged Delaunay</option>
                 <option value="brick_wall">Brick wall</option>
                 <option value="pixel_growth">Pixel Growth</option>
+                <option value="sickle">Sickle</option>
             </param>
             <hbox>
                 <vbox>
