@@ -137,6 +137,88 @@ def warp_points_simplex(P, w, h, rng, scale=1, octaves=3,
     return P
 
 
+def _closest_point_on_segment(P, a, b):
+    """P: (N,2), a,b: (2,). Returns closest point Q (N,2) and parameter t (N,) in [0,1]."""
+    ab = b - a
+    denom = float(np.dot(ab, ab))
+    if denom < 1e-12:
+        t = np.zeros(len(P), dtype=np.float64)
+        Q = np.tile(a, (len(P), 1))
+        return Q, t
+    t = ((P - a) @ ab) / denom
+    t = np.clip(t, 0.0, 1.0)
+    Q = a + t[:, None] * ab
+    return Q, t
+
+
+def smear_velocity(P, w, h, strokes):
+    """Sum of finger-smear displacements.
+
+    strokes: list of (a, b, strength, radius)
+      a, b: segment endpoints in pixel coordinates; a is the finger-down point,
+            direction a->b is the smear direction
+      strength: pull strength for this stroke (pixel magnitude)
+      radius: influence radius in pixels; no effect beyond this distance
+    """
+    v = np.zeros_like(P, dtype=np.float64)
+    for a, b, strength, radius in strokes:
+        a = np.asarray(a, dtype=np.float64)
+        b = np.asarray(b, dtype=np.float64)
+        d = b - a
+        L = np.hypot(d[0], d[1])
+        if L < 1e-6:
+            continue
+        dir_vec = d / L  # unit direction
+
+        Q, t = _closest_point_on_segment(P, a, b)
+        dist = np.hypot(P[:, 0] - Q[:, 0], P[:, 1] - Q[:, 1])
+
+        # Distance falloff: smooth cosine kernel, active within `radius`
+        u = np.clip(dist / radius, 0.0, 1.0)
+        falloff = 0.5 * (1.0 + np.cos(np.pi * u))  # 1 -> 0 smoothly
+        falloff[u >= 1.0] = 0.0
+
+        # Taper near segment endpoints (t=0/1) to avoid hard edges
+        edge = np.minimum(t, 1.0 - t) * 4.0
+        edge = np.clip(edge, 0.0, 1.0)
+        weight = falloff * edge
+
+        v += dir_vec[None, :] * (strength * weight)[:, None]
+    return v
+
+
+def warp_points_smear(P, w, h, rng, strength=1.0, n_strokes=6,
+                      radius_frac=0.12, length_frac=1.45, n_steps=8):
+    """Finger smear: random directed segments pull vertices along segment direction
+    based on distance to the segment."""
+    if len(P) == 0:
+        return P
+
+    diag = np.sqrt(w * h)
+    radius = radius_frac * diag
+    base_len = length_frac * diag
+
+    strokes = []
+    for _ in range(n_strokes):
+        # Random start point, random direction
+        a = np.array([rng.uniform(0, w), rng.uniform(0, h)])
+        angle = rng.uniform(0, 2 * np.pi)
+        L = base_len * rng.uniform(0.6, 1.4)
+        b = a + L * np.array([np.cos(angle), np.sin(angle)])
+        # Random sign per stroke: some smear one way, some the other, for interleaving
+        s = strength * diag * rng.uniform(0.05, 0.25) * rng.choice([1.0, -1.0])
+        strokes.append((a, b, s, radius * rng.uniform(0.7, 1.3)))
+
+    step_strokes = [(a, b, s / n_steps, r) for (a, b, s, r) in strokes]
+    for _ in range(n_steps):
+        v = smear_velocity(P, w, h, step_strokes)
+        # Same border damping as swirl
+        weight = np.min(1 - np.abs(P / (w, h) * 2 - 1), axis=1)
+        P += v * weight[:, None]
+        np.clip(P, [0.0, 0.0], [w, h], out=P)
+    return P
+
+
 def warp_polygons_batch(polygons, img_small, bias_type, w, h, rng, vertex_distortion, strength, noise_scale):
     """Warp points with  a vortex velocity field.
     """
@@ -157,7 +239,9 @@ def warp_polygons_batch(polygons, img_small, bias_type, w, h, rng, vertex_distor
         merged = warp_points_simplex(merged, w, h, rng, tangent=True, mode="fbm", strength=strength, scale=noise_scale)
     elif vertex_distortion == 'turbulence_tangent':
         merged = warp_points_simplex(merged, w, h, rng, tangent=True, mode="turbulence", strength=strength, scale=noise_scale)
-    # todo simplex noise distortions
+    elif vertex_distortion == 'smear':
+        merged = warp_points_smear(merged, w, h, rng, strength=strength)
+
     return np.split(merged, np.cumsum(lengths)[:-1])
 
 
@@ -219,7 +303,9 @@ class VectorStainedGlassExtension(inkex.EffectExtension):
         pars.add_argument("--max_dim", type=int, default=600)
         pars.add_argument("--vertex_distortion", type=str, default="none",
             choices=["none", "swirl", "simplex", "fbm", "turbulence",
-                     "simplex_tangent", "fbm_tangent", "turbulence_tangent"],
+                     "simplex_tangent", "fbm_tangent", "turbulence_tangent",
+                     "smear"
+                     ],
         )
         pars.add_argument("--distortion_strength", type=float, default=1.0)
         pars.add_argument("--noise_scale", type=float, default=1.0)
